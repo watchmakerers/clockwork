@@ -128,9 +128,12 @@ struct Hid : Service {
             r.push(bits);
             break;
         }
-        case 0x0016: { // GetGyroscopeLowCalibrateParam -> 0x14 bytes
+        case 0x0016: { // GetGyroscopeLowCalibrateParam -> 0x14 bytes (3 axes x {zero, +unit, -unit} s16 + pad)
             auto r = req.reply(6, 0);
-            for (int i = 0; i < 5; i++) r.push(0);
+            int16_t cal[10] = {0, 6700, -6700, 0, 6700, -6700, 0, 6700, -6700, 0};
+            uint32_t words[5];
+            std::memcpy(words, cal, sizeof words);
+            for (uint32_t w : words) r.push(w);
             break;
         }
         case 0x0017: { // GetSoundVolume

@@ -50,8 +50,10 @@ struct Path {
     std::string text() const {
         std::string s;
         if (type == PATH_ASCII) {
-            for (uint8_t c : data)
-                if (c) s.push_back(char(c));
+            for (uint8_t c : data) {
+                if (!c) break;
+                s.push_back(char(c));
+            }
         } else if (type == PATH_UTF16) {
             for (size_t i = 0; i + 1 < data.size(); i += 2) {
                 uint16_t c = uint16_t(data[i] | (data[i + 1] << 8));
@@ -88,17 +90,33 @@ std::optional<fs::path> host_path(const fs::path &root, const Path &p) {
 
 // ---- files ----
 
+struct OpenHost {
+    std::fstream stream;
+    fs::path path;
+    int open_links = 1;
+};
+
 struct File : Service {
-    // RomFS-backed (read-only: the game's, or its update's) or a host file
-    bool romfs = false, update = false;
-    std::fstream host;
-    fs::path host_path;
+    // RomFS-backed (read-only: the game's, or its update's) or a host file (shared across OpenLinkFile)
+    bool romfs = false, update = false, closed = false;
+    std::shared_ptr<OpenHost> shared;
 
     File() : Service("fs file") {}
+    ~File() override { close_link(); }
+
+    void close_link() {
+        if (closed) return;
+        closed = true;
+        if (shared && --shared->open_links <= 0) shared->stream.close();
+    }
 
     uint64_t size() {
         if (romfs) return update ? dump().update_romfs_size() : dump().romfs_size();
-        return fs::file_size(host_path);
+        if (!shared) return 0;
+        shared->stream.flush();
+        std::error_code ec;
+        auto sz = fs::file_size(shared->path, ec);
+        return ec ? 0 : sz;
     }
 
     void handle(Request &req) override {
@@ -106,15 +124,15 @@ struct File : Service {
         case 0x0802: { // Read(offset, size) -> bytes read, into a mapped buffer
             uint64_t offset = uint64_t(req.arg(0)) | (uint64_t(req.arg(1)) << 32);
             uint32_t len = req.arg(2), dest = req.arg(4);
-            uint64_t got;
+            uint64_t got = 0;
             if (romfs) {
                 got = update ? dump().read_update_romfs(offset, mem::ptr(dest), len)
                              : dump().read_romfs(offset, mem::ptr(dest), len);
-            } else {
-                host.clear();
-                host.seekg(std::streamoff(offset));
-                host.read(reinterpret_cast<char *>(mem::ptr(dest)), len);
-                got = uint64_t(host.gcount());
+            } else if (shared) {
+                shared->stream.clear();
+                shared->stream.seekg(std::streamoff(offset));
+                shared->stream.read(reinterpret_cast<char *>(mem::ptr(dest)), len);
+                got = uint64_t(shared->stream.gcount());
             }
             LOG_IPC("fs Read %s %#llx+%#x -> %#llx", romfs ? (update ? "update-romfs" : "romfs") : "file", (unsigned long long)offset, len,
                     (unsigned long long)got);
@@ -128,14 +146,14 @@ struct File : Service {
         case 0x0803: { // Write(offset, size, flush flags) from a mapped buffer -> bytes written
             uint64_t offset = uint64_t(req.arg(0)) | (uint64_t(req.arg(1)) << 32);
             uint32_t len = req.arg(2), desc = req.arg(4), src = req.arg(5);
-            if (romfs) {
+            if (romfs || !shared) {
                 req.reply(1, 0, ERR_UNSUPPORTED);
                 break;
             }
-            host.clear();
-            host.seekp(std::streamoff(offset));
-            host.write(reinterpret_cast<const char *>(mem::ptr(src)), len);
-            if (req.arg(3) & 1) host.flush();
+            shared->stream.clear();
+            shared->stream.seekp(std::streamoff(offset));
+            shared->stream.write(reinterpret_cast<const char *>(mem::ptr(src)), len);
+            if (req.arg(3) & 1) shared->stream.flush();
             auto r = req.reply(2, 2);
             r.push(len);
             r.push(desc);
@@ -149,19 +167,20 @@ struct File : Service {
         }
         case 0x0805: { // SetSize(size)
             uint64_t n = uint64_t(req.arg(0)) | (uint64_t(req.arg(1)) << 32);
-            if (!romfs) {
-                host.flush();
-                fs::resize_file(host_path, n);
+            if (!romfs && shared) {
+                shared->stream.flush();
+                std::error_code ec;
+                fs::resize_file(shared->path, n, ec);
             }
             req.reply(1, 0);
             break;
         }
         case 0x0808: // Close
-            host.close();
+            close_link();
             req.reply(1, 0);
             break;
         case 0x0809: // Flush
-            host.flush();
+            if (shared) shared->stream.flush();
             req.reply(1, 0);
             break;
         case 0x080A: // SetPriority
@@ -174,8 +193,10 @@ struct File : Service {
         }
         case 0x080C: { // OpenLinkFile -> another session to this same file
             auto r = req.reply(1, 2);
-            auto self = std::static_pointer_cast<File>(shared_from_this());
-            r.push_handles({kernel::add_handle(std::make_shared<kernel::Session>(self))}, true);
+            auto link = std::make_shared<File>();
+            link->romfs = romfs, link->update = update, link->shared = shared;
+            if (shared) shared->open_links++;
+            r.push_handles({kernel::add_handle(std::make_shared<kernel::Session>(link))}, true);
             break;
         }
         default:
@@ -209,14 +230,17 @@ struct Directory : Service {
                 for (size_t i = 0; i < name.size() && i < 0x105; i++) {
                     e[i * 2] = uint8_t(name[i]); // UTF-16LE
                 }
-                // 8.3 short name and extension, upper case
+                // 8.3 short name and extension, upper case (FS_DirectoryEntry layout:
+                // 0x20C shortName[10], 0x216 shortExt[4], 0x21A valid, 0x21B reserved, 0x21C attributes)
                 std::string stem = fs::path(name).stem().string(), ext = fs::path(name).extension().string();
                 if (!ext.empty()) ext = ext.substr(1);
-                for (size_t i = 0; i < 8 && i < stem.size(); i++) e[0x20C + i] = uint8_t(std::toupper(stem[i]));
-                for (size_t i = 0; i < 3 && i < ext.size(); i++) e[0x215 + i] = uint8_t(std::toupper(ext[i]));
-                e[0x219] = 1;
+                for (size_t i = 0; i < 8 && i < stem.size(); i++)
+                    e[0x20C + i] = uint8_t(std::toupper(static_cast<unsigned char>(stem[i])));
+                for (size_t i = 0; i < 3 && i < ext.size(); i++)
+                    e[0x216 + i] = uint8_t(std::toupper(static_cast<unsigned char>(ext[i])));
+                e[0x21A] = 1;
                 bool dir = en.dir;
-                e[0x21B] = dir;
+                e[0x21C] = dir ? 1 : 0;
                 uint64_t size = dir ? 0 : en.size;
                 std::memcpy(e + 0x220, &size, 8);
             }
@@ -447,7 +471,7 @@ struct FsUser : Service {
             // RomFS, which a game with no update installed doesn't find)
             uint32_t type = 0;
             if (path.data.size() >= 4) std::memcpy(&type, path.data.data(), 4);
-            if (type == 5 && !dump().has_update()) return ERR_FILE_NOT_FOUND;
+            if (type == 5 && (!dump().has_update() || !dump().update_romfs_size())) return ERR_FILE_NOT_FOUND;
             if (type != 0 && type != 5) {
                 LOG("fs: NCCH content type %u not supported", type);
                 return ERR_FILE_NOT_FOUND;
@@ -465,9 +489,10 @@ struct FsUser : Service {
             if (!create) return ERR_FILE_NOT_FOUND;
             std::ofstream(*p, std::ios::binary);
         }
-        f->host_path = *p;
-        f->host.open(*p, std::ios::binary | std::ios::in | (write ? std::ios::out : std::ios::openmode{}));
-        if (!f->host) return ERR_FILE_NOT_FOUND;
+        f->shared = std::make_shared<OpenHost>();
+        f->shared->path = *p;
+        f->shared->stream.open(*p, std::ios::binary | std::ios::in | (write ? std::ios::out : std::ios::openmode{}));
+        if (!f->shared->stream) return ERR_FILE_NOT_FOUND;
         *out = f;
         return kernel::RESULT_OK;
     }
@@ -593,8 +618,9 @@ struct FsUser : Service {
                 result = ERR_ALREADY_EXISTS;
             } else {
                 std::ofstream(*p, std::ios::binary);
-                fs::resize_file(*p, size);
-                result = kernel::RESULT_OK;
+                std::error_code ec;
+                fs::resize_file(*p, size, ec);
+                result = ec ? ERR_PATH_NOT_FOUND : kernel::RESULT_OK;
             }
             LOG_IPC("fs CreateFile \"%s\" (%llu bytes) -> %08x", path.text().c_str(), (unsigned long long)size,
                     result);
@@ -605,10 +631,11 @@ struct FsUser : Service {
             Archive *a = archive(req.arg(1), req.arg(2));
             Path path = read_path(req.arg(3), req.arg(4), req.arg(7));
             auto p = a && !a->root.empty() ? host_path(a->root, path) : std::nullopt;
-            uint32_t result = !p                 ? ERR_PATH_NOT_FOUND
-                              : fs::exists(*p)   ? ERR_DIR_ALREADY_EXISTS
-                              : fs::create_directory(*p) ? kernel::RESULT_OK
-                                                         : ERR_PATH_NOT_FOUND;
+            std::error_code ec;
+            uint32_t result = !p                      ? ERR_PATH_NOT_FOUND
+                              : fs::exists(*p, ec)    ? ERR_DIR_ALREADY_EXISTS
+                              : fs::create_directory(*p, ec) ? kernel::RESULT_OK
+                                                             : ERR_PATH_NOT_FOUND;
             req.reply(1, 0, result);
             break;
         }
