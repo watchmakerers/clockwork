@@ -3,6 +3,7 @@
 #include "log.h"
 #include "recomp.h"
 
+#include <algorithm>
 #include <bitset>
 #include <cstring>
 #include <memory>
@@ -12,6 +13,7 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 uint8_t *recomp_mem = nullptr;
@@ -21,6 +23,15 @@ namespace {
 constexpr uint64_t SPACE = uint64_t(1) << 32;
 // one bit per guest page
 std::unique_ptr<std::bitset<SPACE / PAGE>> committed;
+#ifndef _WIN32
+uint64_t host_page_size() {
+    static const uint64_t size = [] {
+        long p = sysconf(_SC_PAGESIZE);
+        return p > 0 ? uint64_t(p) : uint64_t(PAGE);
+    }();
+    return size;
+}
+#endif
 
 void check_range(uint32_t addr, uint32_t size) {
     if (addr % PAGE || size % PAGE || uint64_t(addr) + size > SPACE)
@@ -45,23 +56,69 @@ void commit(uint32_t addr, uint32_t size) {
     if (!size) return;
 #ifdef _WIN32
     if (!VirtualAlloc(recomp_mem + addr, size, MEM_COMMIT, PAGE_READWRITE))
-#else
-    if (mprotect(recomp_mem + addr, size, PROT_READ | PROT_WRITE) != 0)
-#endif
         fatal("could not commit guest memory %08x+%08x", addr, size);
+#else
+    // POSIX mprotect requires host-page alignment (16 KiB on Apple Silicon, 64 KiB on some ARM64)
+    uint64_t hp = host_page_size();
+    uint64_t hstart = uint64_t(addr) & ~(hp - 1);
+    uint64_t hend = (uint64_t(addr) + size + hp - 1) & ~(hp - 1);
+    if (hend > SPACE) hend = SPACE;
+    if (mprotect(recomp_mem + hstart, size_t(hend - hstart), PROT_READ | PROT_WRITE) != 0)
+        fatal("could not commit guest memory %08x+%08x", addr, size);
+    if (hp > PAGE) {
+        // Fresh host pages are already OS-zeroed; only zero newly committed guest pages inside
+        // host pages that already held another committed guest page (so they were already RW).
+        uint64_t end = uint64_t(addr) + size;
+        for (uint64_t p = hstart; p < hend; p += hp) {
+            bool had_committed = false;
+            for (uint64_t g = p; g < p + hp; g += PAGE)
+                if (committed->test(g / PAGE)) {
+                    had_committed = true;
+                    break;
+                }
+            if (!had_committed) continue;
+            uint64_t z0 = std::max<uint64_t>(p, addr), z1 = std::min<uint64_t>(p + hp, end);
+            for (uint64_t a = z0; a < z1; a += PAGE)
+                if (!committed->test(a / PAGE)) std::memset(recomp_mem + a, 0, PAGE);
+        }
+    }
+#endif
     for (uint64_t a = addr; a < uint64_t(addr) + size; a += PAGE) committed->set(a / PAGE);
 }
 
 void decommit(uint32_t addr, uint32_t size) {
     check_range(addr, size);
     if (!size) return;
+    for (uint64_t a = addr; a < uint64_t(addr) + size; a += PAGE) committed->reset(a / PAGE);
 #ifdef _WIN32
     VirtualFree(recomp_mem + addr, size, MEM_DECOMMIT);
 #else
-    // drop the pages (so recommit is zero-filled), then make them inaccessible
-    mmap(recomp_mem + addr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+    uint64_t hp = host_page_size();
+    if (hp <= PAGE) {
+        // drop the pages (so recommit is zero-filled), then make them inaccessible
+        mmap(recomp_mem + addr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+    } else {
+        // only drop host pages that have no remaining committed guest pages; zero any shared ones
+        uint64_t hstart = uint64_t(addr) & ~(hp - 1);
+        uint64_t hend = (uint64_t(addr) + size + hp - 1) & ~(hp - 1);
+        if (hend > SPACE) hend = SPACE;
+        for (uint64_t p = hstart; p < hend; p += hp) {
+            bool any = false;
+            for (uint64_t g = p; g < p + hp; g += PAGE)
+                if (committed->test(g / PAGE)) {
+                    any = true;
+                    break;
+                }
+            if (!any) {
+                mmap(recomp_mem + p, size_t(hp), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE,
+                     -1, 0);
+            } else {
+                uint64_t z0 = std::max<uint64_t>(p, addr), z1 = std::min<uint64_t>(p + hp, uint64_t(addr) + size);
+                if (z1 > z0) std::memset(recomp_mem + z0, 0, size_t(z1 - z0));
+            }
+        }
+    }
 #endif
-    for (uint64_t a = addr; a < uint64_t(addr) + size; a += PAGE) committed->reset(a / PAGE);
 }
 
 bool is_committed(uint32_t addr) { return committed->test(addr / PAGE); }

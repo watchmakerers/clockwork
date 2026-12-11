@@ -258,6 +258,7 @@ void arm_wait_timeout(Thread *t, int64_t ns) {
         for (auto &o : t->wait_objects) std::erase(o->waiters, t);
         t->wait_objects.clear();
         t->wait_result = RESULT_TIMEOUT;
+        t->wait_index = -1;
         make_ready(t);
     });
 }
