@@ -692,7 +692,11 @@ fn decode_coproc_mem(addr: u32, w: u32) -> Option<Op> {
         let m = if double {
             FReg::D(dreg(bits(w, 3, 0), bit(w, 5)))
         } else {
-            FReg::S(sreg(bits(w, 3, 0), bit(w, 5)))
+            let s = sreg(bits(w, 3, 0), bit(w, 5));
+            if s >= 31 {
+                return None; // s31 + s32 is UNPREDICTABLE (out of bounds)
+            }
+            FReg::S(s)
         };
         if bits(w, 7, 6) != 0 || !bit(w, 4) {
             return None;
@@ -735,8 +739,9 @@ fn decode_coproc_mem(addr: u32, w: u32) -> Option<Op> {
         (true, false) if wb => BlockMode::Db,
         _ => return None,
     };
-    // FLDMX/FSTMX (odd imm8 with doubles) transfer imm8/2 doubles too
+    // FLDMX/FSTMX (odd imm8 with doubles) transfer imm8/2 doubles plus 1 padding/format word
     let count = if double { imm8 / 2 } else { imm8 };
+    let extra_word = double && (imm8 & 1 != 0);
     let limit = if double { 16 } else { 32 };
     let start = match first {
         FReg::S(n) | FReg::D(n) => n as u32,
@@ -751,6 +756,7 @@ fn decode_coproc_mem(addr: u32, w: u32) -> Option<Op> {
         rn,
         mode,
         writeback: wb,
+        extra_word,
     })
 }
 
