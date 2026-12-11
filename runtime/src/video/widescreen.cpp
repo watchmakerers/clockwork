@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <vector>
 
 namespace pica {
@@ -46,6 +47,7 @@ struct WideFrame {
     uint32_t columns, column_height, stride, format;
 };
 std::map<uint32_t, WideFrame> wide_frames; // by LCD framebuffer address
+std::mutex wide_frames_lock;
 
 uint32_t to_physical(uint32_t addr) {
     if (addr >= mem::VRAM_BASE && addr < mem::VRAM_BASE + mem::VRAM_SIZE) return addr - mem::VRAM_BASE + 0x18000000;
@@ -99,11 +101,12 @@ void set_camera_zoom(float zoom) { zoom_percent = int(std::clamp(zoom, 0.6f, 1.0
 float camera_zoom() { return float(zoom_percent) / 100.0f; }
 
 bool wide_target(uint32_t color_addr, uint32_t depth_addr, uint32_t width, uint32_t height, uint32_t color_format,
-                 uint32_t depth_format, ShadowTarget *out) {
+                 uint32_t depth_format, ShadowTarget *out, void (*before_realloc)()) {
     wide_margin = requested_margin, scale = requested_scale;
     if ((!wide_margin && scale == 1) || height != TOP_ROWS || !color_addr) return false;
     if (shadow.color_addr != color_addr || shadow.width != width || shadow.color_format != color_format ||
         shadow.depth_format != depth_format || shadow.margin != wide_margin || shadow.scale != scale) {
+        if (before_realloc) before_realloc();
         shadow.color_addr = color_addr, shadow.width = width, shadow.margin = wide_margin, shadow.scale = scale;
         shadow.color_format = color_format, shadow.depth_format = depth_format;
         // tiled surfaces are stored in whole 8-row tiles (428 rows take 432 rows of memory)
@@ -140,27 +143,35 @@ void wide_memory_filled(uint32_t start, uint32_t end) {
 void wide_display_transfer(uint32_t in, uint32_t out, uint32_t in_w, uint32_t in_h, uint32_t out_w, uint32_t flags) {
     if (shadow.color.empty() || to_physical(in) != shadow.color_addr || in_h != TOP_ROWS || in_w != shadow.width ||
         (!wide_margin && scale == 1)) {
+        std::lock_guard lk(wide_frames_lock);
         wide_frames.erase(out); // this framebuffer now holds an ordinary frame
         return;
     }
     uint32_t rows = shadow.rows(), s = uint32_t(shadow.scale);
     uint32_t out_fmt = (flags >> 12) & 7, downscale = (flags >> 24) & 3;
+    uint32_t out_rows = downscale == 2 ? (rows >> 1) : rows;
     uint32_t column_height = (out_w * s) >> (downscale ? 1 : 0); // output pixels per row (screen height)
-    WideFrame &f = wide_frames[out];
-    f.columns = rows, f.column_height = column_height, f.stride = column_height * fb_bpp(out_fmt), f.format = out_fmt;
-    f.pixels.assign(size_t(f.stride) * rows, 0);
+    WideFrame f;
+    f.columns = out_rows, f.column_height = column_height, f.stride = column_height * fb_bpp(out_fmt), f.format = out_fmt;
+    f.pixels.assign(size_t(f.stride) * out_rows, 0);
     convert_transfer(shadow.color.data(), shadow.columns(), rows, f.pixels.data(), out_w * s, rows, flags);
+    {
+        std::lock_guard lk(wide_frames_lock);
+        wide_frames[out] = std::move(f);
+    }
     sync_to_guest();
 }
 
-const uint8_t *wide_lcd(uint32_t addr, uint32_t *columns, uint32_t *column_height, uint32_t *stride,
-                        uint32_t *format) {
-    if (!wide_margin && scale == 1) return nullptr;
+bool read_wide_lcd(uint32_t addr, uint32_t *columns, uint32_t *column_height, std::vector<uint8_t> &rgba) {
+    if (!wide_margin && scale == 1) return false;
+    std::lock_guard lk(wide_frames_lock);
     auto it = wide_frames.find(addr);
-    if (it == wide_frames.end()) return nullptr;
+    if (it == wide_frames.end()) return false;
     const WideFrame &f = it->second;
-    *columns = f.columns, *column_height = f.column_height, *stride = f.stride, *format = f.format;
-    return f.pixels.data();
+    *columns = f.columns, *column_height = f.column_height;
+    rgba.resize(size_t(f.columns) * f.column_height * 4);
+    read_lcd_host(f.pixels.data(), f.stride, f.format, int(f.columns), int(f.column_height), rgba.data());
+    return true;
 }
 
 } // namespace pica

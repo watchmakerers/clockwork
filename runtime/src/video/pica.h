@@ -54,9 +54,8 @@ bool toggle_texture_dump();
 // after a GX MemoryFill of [start, end): clears the matching widescreen shadow too
 void wide_memory_filled(uint32_t start, uint32_t end);
 // the enhanced version of the frame in an LCD framebuffer, if it came from a shadow target:
-// `columns` screen columns of `column_height` pixels
-const uint8_t *wide_lcd(uint32_t addr, uint32_t *columns, uint32_t *column_height, uint32_t *stride,
-                        uint32_t *format);
+// converts it into `rgba` (`columns` x `column_height`) under lock; false if none
+bool read_wide_lcd(uint32_t addr, uint32_t *columns, uint32_t *column_height, std::vector<uint8_t> &rgba);
 // converts LCD framebuffer memory at a host pointer (`height` pixels per column), as read_lcd
 void read_lcd_host(const uint8_t *fb, uint32_t stride, uint32_t format, int width, int height, uint8_t *out);
 

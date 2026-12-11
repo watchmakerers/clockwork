@@ -3,11 +3,13 @@
 #include "recomp.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdarg>
 #include <mutex>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace log_cfg {
 bool svc = false;
@@ -96,6 +98,11 @@ void fatal(const char *fmt, ...) {
     va_end(args);
     std::fprintf(stderr, "fatal: %s\n", message);
     std::fflush(stderr);
+    static std::atomic<bool> dying{false};
+    if (dying.exchange(true)) {
+        // let the first fatal caller keep its dialog open until dismissed and exit the process
+        for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
+    }
     if (fatal_hook) fatal_hook(message);
     // _Exit: other host threads may be blocked inside the kernel, so skip static destructors
     std::_Exit(1);
