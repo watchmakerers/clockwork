@@ -796,7 +796,8 @@ void mods_tab(const std::shared_ptr<ModsState> &st, const std::string &game, con
     if (!st->message.empty()) ImGui::TextWrapped("%s", st->message.c_str());
     if (st->choosing) { // a mod with several files: which one
         ImGui::Text("%s has several files:", st->choosing_mod.name.c_str());
-        for (const gamebanana::File &f : st->files) {
+        const auto files = st->files; // snapshot: installing unlocks st->lock mid-loop
+        for (const gamebanana::File &f : files) {
             ImGui::PushID(int(f.id));
             ImGui::BeginDisabled(st->busy);
             if (ImGui::SmallButton("Install")) {
@@ -1125,6 +1126,12 @@ bool run_launcher(SDL_Window *window, SDL_Renderer *renderer, const std::string 
     SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
 
     std::vector<SDL_Gamepad *> pads;
+    int pad_count = 0;
+    if (SDL_JoystickID *ids = SDL_GetGamepads(&pad_count)) {
+        for (int j = 0; j < pad_count; j++)
+            if (SDL_Gamepad *g = SDL_OpenGamepad(ids[j])) pads.push_back(g);
+        SDL_free(ids);
+    }
     Capture capture;
     bool play = false, quit = false;
     bool restart = false; // quit to start the updated launcher
@@ -1244,8 +1251,18 @@ bool run_launcher(SDL_Window *window, SDL_Renderer *renderer, const std::string 
                 s.launcher_fullscreen = !s.launcher_fullscreen;
                 SDL_SetWindowFullscreen(window, s.launcher_fullscreen);
             }
-            if (e.type == SDL_EVENT_GAMEPAD_ADDED)
-                if (SDL_Gamepad *g = SDL_OpenGamepad(e.gdevice.which)) pads.push_back(g);
+            if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
+                if (std::none_of(pads.begin(), pads.end(),
+                                 [&](SDL_Gamepad *g) { return SDL_GetGamepadID(g) == e.gdevice.which; }))
+                    if (SDL_Gamepad *g = SDL_OpenGamepad(e.gdevice.which)) pads.push_back(g);
+            }
+            if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
+                std::erase_if(pads, [&](SDL_Gamepad *g) {
+                    if (SDL_GetGamepadID(g) != e.gdevice.which) return false;
+                    SDL_CloseGamepad(g);
+                    return true;
+                });
+            }
         }
         {
             std::lock_guard lk(picked_lock);
@@ -1255,12 +1272,13 @@ bool run_launcher(SDL_Window *window, SDL_Renderer *renderer, const std::string 
                 bool is_update = id && update_of(*id) && find_dump(*update_of(*id));
                 if (!is_update) s.game_path = picked;
                 s.dump_folder = std::filesystem::path(picked).parent_path().string();
+                // scan folder first so the user's explicit pick always takes precedence
+                find_dumps(s, s.dump_folder);
                 remember(s, picked);
                 if (is_update) {
                     if (auto it = s.dumps.find(*update_of(*id)); it != s.dumps.end()) s.game_path = it->second;
                     routed_path = "\x01"; // route it again: it now plays the update's code
                 }
-                find_dumps(s, s.dump_folder);
                 notice.clear();
                 picked.clear();
                 check_builds = true;

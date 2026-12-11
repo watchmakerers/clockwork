@@ -40,6 +40,7 @@ bool load_module(const std::string &binary, std::string *why) {
     }
     auto entry = reinterpret_cast<ClockworkModuleEntry>(SDL_LoadFunction(so, CLOCKWORK_MODULE_ENTRY));
     if (!entry) {
+        SDL_UnloadObject(so);
         *why = path + " isn't a Clockwork game module.";
         return false;
     }
@@ -47,6 +48,7 @@ bool load_module(const std::string &binary, std::string *why) {
                                 recomp_unhandled,         recomp_coproc, recomp_trace_enter};
     const ClockworkGame *game = entry(&host);
     if (!game) {
+        SDL_UnloadObject(so);
         *why = path + " was built for another version of Clockwork: add the dump again to rebuild it.";
         return false;
     }
