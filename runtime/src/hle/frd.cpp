@@ -156,7 +156,7 @@ struct Frd : Service {
             std::strncpy(reinterpret_cast<char *>(out + 0x08), auth.host.c_str(), 0x1F);
             std::memcpy(out + 0x28, &auth.port, 2);
             std::strncpy(reinterpret_cast<char *>(out + 0x30), auth.token.c_str(), 0xFF);
-            std::memcpy(out + 0x128, &auth.server_time, 8);
+            std::memcpy(out + 0x130, &auth.server_time, 8);
             auto r = req.reply(1, 2, auth_done ? kernel::RESULT_OK : 0xC8A0C4A2);
             req.push_static_buffer(r, 0, out, std::min<uint32_t>(room, sizeof out));
             break;
