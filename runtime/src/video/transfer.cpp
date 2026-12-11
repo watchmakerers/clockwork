@@ -94,8 +94,12 @@ void texture_copy(uint32_t in, uint32_t out, uint32_t size, uint32_t in_line, ui
     uint32_t out_width = (out_line & 0xFFFF) * 16, out_gap = (out_line >> 16) * 16;
     if (!size || !in_width || !out_width) return;
     // total spans including gaps, for the mapping check
-    uint64_t in_span = uint64_t(size) / in_width * (in_width + in_gap) + in_width;
-    uint64_t out_span = uint64_t(size) / out_width * (out_width + out_gap) + out_width;
+    auto span_bytes = [](uint32_t total, uint32_t width, uint32_t gap) -> uint64_t {
+        uint64_t lines = (uint64_t(total) + width - 1) / width;
+        return uint64_t(total) + (lines > 0 ? (lines - 1) * gap : 0);
+    };
+    uint64_t in_span = span_bytes(size, in_width, in_gap);
+    uint64_t out_span = span_bytes(size, out_width, out_gap);
     gpu::before_cpu_read(in, uint32_t(std::min<uint64_t>(in_span, 0x10000000)));
     const uint8_t *src = any_ptr(in, uint32_t(std::min<uint64_t>(in_span, 0x10000000)));
     uint8_t *dst = any_ptr(out, uint32_t(std::min<uint64_t>(out_span, 0x10000000)));

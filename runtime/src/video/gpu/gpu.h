@@ -41,6 +41,13 @@ SDL_GPUTexture *top_frame(int *width, int *height);
 
 // the latest GPU-rendered image in an LCD framebuffer (upright, screen orientation), if any
 SDL_GPUTexture *lcd_frame(uint32_t addr, int *width, int *height);
+// looks up the GPU frame for `screen` and publishes it under lcd_lock (preserving lock order
+// lcd_lock -> frame_lock so retired textures cannot be reaped mid-handoff); false if none
+bool present_lcd(int screen, uint32_t addr, void (*publish)(int screen, SDL_GPUTexture *tex, int w, int h));
+// destroys retired LCD/top-queue GPU textures on the render thread once no longer displayed or pending
+void reap_retired_lcd(void (*before_release)(SDL_GPUTexture *tex, void *ctx),
+                      void (*get_pending)(SDL_GPUTexture *&p0, SDL_GPUTexture *&p1, void *ctx), void *ctx,
+                      SDL_GPUTexture *keep0, SDL_GPUTexture *keep1);
 
 // where a command list's time went, for YW2_FPS's slow-list report (counts and nanoseconds)
 struct Costs {

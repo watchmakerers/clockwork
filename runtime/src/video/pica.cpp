@@ -499,7 +499,7 @@ void draw(bool indexed) {
         }
         shaded.resize(unique.size());
         workers().run(unique.size(), [&](size_t begin, size_t end) {
-            Vec4 attrs[16];
+            Vec4 attrs[16]{};
             for (size_t k = begin; k < end; k++) {
                 loader.read(unique[k], attrs);
                 shaded[k] = shade(attrs, map);
@@ -516,7 +516,7 @@ void draw(bool indexed) {
         };
         static CacheEntry cache[256];
         for (auto &e : cache) e.index = ~0u;
-        Vec4 attrs[16];
+        Vec4 attrs[16]{};
         for (uint32_t i = 0; i < n; i++) {
             uint32_t index = index_at(i);
             if (indexed) {
