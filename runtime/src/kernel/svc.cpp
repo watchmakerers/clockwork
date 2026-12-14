@@ -314,16 +314,18 @@ uint32_t dispatch(Lock &lk, Ctx *c, uint32_t svc, uint32_t addr) {
         int64_t initial = s64(c->r[2], c->r[3]), interval = s64(c->r[1], c->r[4]);
         t->interval_ns = uint64_t(std::max<int64_t>(interval, 0));
         uint64_t gen = ++t->generation;
-        std::weak_ptr<Timer> weak = t;
-        // fires, then re-arms itself every interval
-        auto tick = std::make_shared<std::function<void()>>();
-        *tick = [weak, gen, tick] {
-            auto tm = weak.lock();
-            if (!tm || tm->generation != gen) return;
-            tm->fire();
-            if (tm->interval_ns) schedule_timer(tm->interval_ns, *tick);
+        // fires, then re-arms itself every interval without keeping a strong self-reference cycle
+        struct Arm {
+            static void schedule(std::weak_ptr<Timer> weak, uint64_t g, uint64_t delay_ns) {
+                schedule_timer(delay_ns, [weak = std::move(weak), g] {
+                    auto tm = weak.lock();
+                    if (!tm || tm->generation != g) return;
+                    tm->fire();
+                    if (tm->interval_ns) schedule(weak, g, tm->interval_ns);
+                });
+            }
         };
-        schedule_timer(uint64_t(std::max<int64_t>(initial, 0)), *tick);
+        Arm::schedule(t, gen, uint64_t(std::max<int64_t>(initial, 0)));
         return RESULT_OK;
     }
     case 0x1C: {
