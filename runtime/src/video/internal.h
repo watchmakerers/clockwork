@@ -175,6 +175,8 @@ void requested_enhancement(int *margin, int *scale);
 float hud_scale();
 // widescreen: the factor 3D (perspective) triangles on the top screen are drawn at (see set_camera_zoom)
 float camera_zoom();
+// widescreen, once per command list on the game thread: widens the game's camera to match
+void widen_game_camera();
 // whether the top screen shows 3D (last frame, or so far in this one): on the game thread. Without
 // it, the top screen is a menu, all of it UI, and the HUD size leaves it alone
 bool top_has_3d();

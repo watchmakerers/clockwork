@@ -14,7 +14,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -96,9 +98,39 @@ float hud_scale() { return float(hud_percent) / 100.0f; }
 
 namespace {
 std::atomic<int> zoom_percent{100};
+bool game_camera_widened = false; // the game thread's: see widen_game_camera
+int widened_margin = 0;
 }
 void set_camera_zoom(float zoom) { zoom_percent = int(std::clamp(zoom, 0.6f, 1.0f) * 100.0f + 0.5f); }
-float camera_zoom() { return float(zoom_percent) / 100.0f; }
+
+// Drawing the scene wider than the game believes it is makes things pop in at the edges: the game
+// skips what its own camera can't see. So where the code is known, the game's camera is widened to
+// take in everything shown, and the picture is scaled back up here to look the same
+float camera_zoom() {
+    if (game_camera_widened) return float(TOP_ROWS + 2 * uint32_t(widened_margin)) / float(TOP_ROWS);
+    return float(zoom_percent) / 100.0f;
+}
+
+void widen_game_camera() {
+    // Yo-kai Watch 3 (USA) builds its perspective from tan(fov * 0.5); that 0.5 is a literal in its
+    // code, and the instructions around it say this is the build in question
+    constexpr uint32_t LOAD = 0x00157f44, CALL = 0x00157f4c, HALF = 0x00157f7c;
+    if (!mem::is_committed(HALF) || mem::read32(LOAD) != 0xed9f0a0cu || mem::read32(CALL) != 0xeb007c69u) return;
+    static const bool off = std::getenv("YW2_NO_CAMERA_WIDEN") != nullptr; // to compare
+    int margin = requested_margin;
+    float half = 0.5f;
+    if (margin && !off) {
+        // how much more the screen shows than the game's camera, across: its widening and zoom
+        float more = float(TOP_ROWS + 2 * uint32_t(margin)) / float(TOP_ROWS) * 100.0f / float(zoom_percent);
+        constexpr float FOV = 0.55f; // between the field's and the other cameras' (within 1% of both)
+        half = std::atan(std::tan(FOV * 0.5f) * more) / FOV;
+    }
+    uint32_t bits;
+    std::memcpy(&bits, &half, 4);
+    if (mem::read32(HALF) != bits) mem::write32(HALF, bits);
+    game_camera_widened = margin && !off;
+    widened_margin = margin;
+}
 
 bool wide_target(uint32_t color_addr, uint32_t depth_addr, uint32_t width, uint32_t height, uint32_t color_format,
                  uint32_t depth_format, ShadowTarget *out, void (*before_realloc)()) {
