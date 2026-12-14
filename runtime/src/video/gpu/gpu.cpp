@@ -731,6 +731,37 @@ void out_of_gpu_memory() {
     trim_caches(0);
 }
 
+// The batches' staging and vertex buffers, kept from one batch to the next and made larger when one
+// needs it. SDL gives each use fresh memory underneath while the GPU still reads the last (cycling),
+// from a pool it reuses; new buffers for every batch cost more than filling and drawing them.
+SDL_GPUTransferBuffer *stage = nullptr;
+SDL_GPUBuffer *vertex_buffer = nullptr;
+uint32_t stage_size = 0, vertex_buffer_size = 0;
+
+uint32_t room_for(size_t bytes) {
+    uint32_t size = 1u << 20;
+    while (size < bytes && size < (1u << 31)) size <<= 1;
+    return size;
+}
+
+SDL_GPUTransferBuffer *staging_for(size_t bytes) {
+    if (stage && bytes <= stage_size) return stage;
+    if (stage) SDL_ReleaseGPUTransferBuffer(dev, stage);
+    SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, room_for(bytes), 0};
+    stage = SDL_CreateGPUTransferBuffer(dev, &info);
+    stage_size = stage ? info.size : 0;
+    return stage;
+}
+
+SDL_GPUBuffer *vertices_for(size_t bytes) {
+    if (vertex_buffer && bytes <= vertex_buffer_size) return vertex_buffer;
+    if (vertex_buffer) SDL_ReleaseGPUBuffer(dev, vertex_buffer);
+    SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_VERTEX, room_for(bytes), 0};
+    vertex_buffer = SDL_CreateGPUBuffer(dev, &info);
+    vertex_buffer_size = vertex_buffer ? info.size : 0;
+    return vertex_buffer;
+}
+
 // copies pending texture, LUT, surface and vertex data to the GPU (one copy pass)
 void upload_pending(SDL_GPUCommandBuffer *cmd, SDL_GPUBuffer **vbuf) {
     size_t total = 0;
@@ -741,20 +772,10 @@ void upload_pending(SDL_GPUCommandBuffer *cmd, SDL_GPUBuffer **vbuf) {
     size_t vbytes = vertices.size() * sizeof(GpuVertex);
     total += vbytes;
     if (!total) return;
-    SDL_GPUTransferBufferCreateInfo tbi{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, uint32_t(total), 0};
-    SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(dev, &tbi);
-    if (!tb) out_of_gpu_memory(), tb = SDL_CreateGPUTransferBuffer(dev, &tbi);
-    if (!tb) { // drop this batch's uploads; textures are uploaded again when next used
-        for (auto &u : texture_uploads)
-            for (auto &[key, c] : textures)
-                if (c.tex == u.tex) c.hash = 0;
-        for (auto &l : surface_loads) l.surface->reload = true;
-        texture_uploads.clear(), surface_loads.clear();
-        return;
-    }
-    auto *map = static_cast<uint8_t *>(SDL_MapGPUTransferBuffer(dev, tb, false));
-    if (!map) {
-        SDL_ReleaseGPUTransferBuffer(dev, tb);
+    SDL_GPUTransferBuffer *tb = staging_for(total);
+    if (!tb) out_of_gpu_memory(), tb = staging_for(total);
+    auto *map = tb ? static_cast<uint8_t *>(SDL_MapGPUTransferBuffer(dev, tb, true)) : nullptr;
+    if (!map) { // drop this batch's uploads; textures are uploaded again when next used
         for (auto &u : texture_uploads)
             for (auto &[key, c] : textures)
                 if (c.tex == u.tex) c.hash = 0;
@@ -807,17 +828,15 @@ void upload_pending(SDL_GPUCommandBuffer *cmd, SDL_GPUBuffer **vbuf) {
         SDL_UploadToGPUTexture(copy, &src, &dst, false);
     }
     if (vbytes) {
-        SDL_GPUBufferCreateInfo bi{SDL_GPU_BUFFERUSAGE_VERTEX, uint32_t(vbytes), 0};
-        *vbuf = SDL_CreateGPUBuffer(dev, &bi);
-        if (!*vbuf) out_of_gpu_memory(), *vbuf = SDL_CreateGPUBuffer(dev, &bi);
+        *vbuf = vertices_for(vbytes);
+        if (!*vbuf) out_of_gpu_memory(), *vbuf = vertices_for(vbytes);
         if (*vbuf) { // otherwise this batch isn't drawn
             SDL_GPUTransferBufferLocation src{tb, uint32_t(vert_at)};
             SDL_GPUBufferRegion dst{*vbuf, 0, uint32_t(vbytes)};
-            SDL_UploadToGPUBuffer(copy, &src, &dst, false);
+            SDL_UploadToGPUBuffer(copy, &src, &dst, true);
         }
     }
     SDL_EndGPUCopyPass(copy);
-    SDL_ReleaseGPUTransferBuffer(dev, tb);
 
     // surface loads: scale the guest image into the (possibly larger, wider) surface
     for (size_t i = 0; i < surface_loads.size(); i++) {
@@ -1018,7 +1037,8 @@ void lerp_vertex(GpuVertex &out, const GpuVertex &last, const GpuVertex &now, fl
 // records the batch's draws for the next frame and, in a frame that gets an in-between frame,
 // appends their in-between vertices to `vertices`
 void interpolate_batch() {
-    std::vector<GpuVertex> mid;
+    static std::vector<GpuVertex> mid; // kept: a new one for every batch cost more than filling it
+    mid.clear();
     for (DrawRec &d : batch) {
         uint32_t slots = uint32_t(this_frame.slots.size());
         this_frame.slots.resize(slots + d.tris, -1);
@@ -1882,7 +1902,6 @@ void flush() {
         if (pass) SDL_EndGPURenderPass(pass);
     }
     SDL_SubmitGPUCommandBuffer(cmd);
-    if (vbuf) SDL_ReleaseGPUBuffer(dev, vbuf);
     batch.clear();
     vertices.clear();
     tri_ids.clear();
