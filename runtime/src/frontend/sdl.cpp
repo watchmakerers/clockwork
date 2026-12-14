@@ -752,6 +752,11 @@ void run(void (*start)(const char *dump), const char *cli_dump, bool force_launc
         if (s.gpu_renderer) {
             SDL_PropertiesID props = SDL_CreateProperties();
             SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+            // SDL's debug checks (on unless asked otherwise) keep the current target's size on the
+            // device, not the command buffer. The game thread and this one share the device, so the
+            // window's viewport was now and then refused as larger than a target the game was drawing,
+            // and that frame filled the whole window, stretched
+            SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
             SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, s.prefer_integrated_gpu);
             device = SDL_CreateGPUDeviceWithProperties(props);
             SDL_DestroyProperties(props);
