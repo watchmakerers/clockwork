@@ -435,14 +435,24 @@ struct Soc : Service {
             addrinfo hints{}, *res = nullptr;
             hints.ai_family = AF_INET;
             int32_t ret = 0;
-            if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res) {
+            int gai = 0;
+            {
+                kernel::Thread *self = kernel::current_thread();
+                kernel::release_cpu();
+                req.lock->unlock();
+                gai = getaddrinfo(host.c_str(), nullptr, &hints, &res);
+                req.lock->lock();
+                kernel::reacquire_cpu(*req.lock, self);
+            }
+            if (gai != 0 || !res) {
                 ret = -1; // HOST_NOT_FOUND-style failure
                 LOG("soc: %s didn't resolve", host.c_str());
             } else {
                 uint16_t count = 0;
                 for (addrinfo *a = res; a && count < 24; a = a->ai_next, count++) {
                     auto *in = reinterpret_cast<sockaddr_in *>(a->ai_addr);
-                    std::memcpy(&out[0x1888 + count * 16], &in->sin_addr.s_addr, 4);
+                    // 0x08 header + 0x100 name + 24 * 0x100 aliases = 0x1908
+                    std::memcpy(&out[0x1908 + count * 16], &in->sin_addr.s_addr, 4);
                 }
                 uint16_t head[4] = {uint16_t(G_AF_INET), 4, count, 0};
                 std::memcpy(out.data(), head, sizeof head);
@@ -458,8 +468,10 @@ struct Soc : Service {
 
         case 0x000F: { // GetAddrInfo(node length, service length, hints length, output size; static buffers: node, service, hints)
             uint32_t node_len = req.arg(0), svc_len = req.arg(1), hints_len = req.arg(2), out_size = req.arg(3);
-            std::string node = node_len ? reinterpret_cast<const char *>(mem::ptr(tr(req, 1))) : "";
-            std::string svc = svc_len ? reinterpret_cast<const char *>(mem::ptr(tr(req, 3))) : "";
+            std::string node = node_len ? std::string(reinterpret_cast<const char *>(mem::ptr(tr(req, 1))), node_len) : "";
+            node = node.c_str();
+            std::string svc = svc_len ? std::string(reinterpret_cast<const char *>(mem::ptr(tr(req, 3))), svc_len) : "";
+            svc = svc.c_str();
             addrinfo hints{}, *res = nullptr;
             hints.ai_family = AF_INET;
             if (hints_len >= 16) {
@@ -468,7 +480,15 @@ struct Soc : Service {
                 hints.ai_protocol = h[3];
             }
             std::string host = rewrite_host(node);
-            int32_t ret = getaddrinfo(host.empty() ? nullptr : host.c_str(), svc.empty() ? nullptr : svc.c_str(), &hints, &res);
+            int32_t ret = 0;
+            {
+                kernel::Thread *self = kernel::current_thread();
+                kernel::release_cpu();
+                req.lock->unlock();
+                ret = getaddrinfo(host.empty() ? nullptr : host.c_str(), svc.empty() ? nullptr : svc.c_str(), &hints, &res);
+                req.lock->lock();
+                kernel::reacquire_cpu(*req.lock, self);
+            }
             // each entry: flags, family, socktype, protocol, address length, canonical name[256], address[0x1C]
             constexpr uint32_t ENTRY = 0x130;
             std::vector<uint8_t> out;
@@ -574,6 +594,7 @@ struct Soc : Service {
                 ready = 0;
                 for (auto &p : fds) {
                     p.revents = 0;
+                    if (p.fd < 0) continue; // POSIX/3DS: negative fds are ignored
                     Socket *s = find(p.fd);
                     if (!s) {
                         p.revents = G_POLLNVAL;

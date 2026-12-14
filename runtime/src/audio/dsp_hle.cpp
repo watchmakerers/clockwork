@@ -134,7 +134,8 @@ std::vector<Sample> decode(uint8_t format, bool stereo, uint32_t addr, uint32_t 
     std::vector<Sample> out;
     uint32_t channels = stereo ? 2 : 1;
     uint32_t bytes = format == PCM8 ? count * channels : format == PCM16 ? count * channels * 2 : (count + 13) / 14 * 8;
-    const uint8_t *p = pica::phys(addr & ~3u, bytes);
+    uint32_t align = format == ADPCM ? ~3u : format == PCM16 ? ~1u : ~0u;
+    const uint8_t *p = pica::phys(addr & align, bytes);
     if (!p) return out;
     out.resize(count);
     if (format == PCM8) {
@@ -297,7 +298,7 @@ struct Voice {
         cur_addr = b.addr, cur_length = b.length, cur_stereo = b.stereo, cur_format = b.format;
         cur_looping = b.looping, cur_id = b.id, last_id = 0;
         buffer_update = b.from_queue && !b.has_played;
-        if (b.looping) {
+        if (b.looping && !samples.empty()) {
             b.has_played = true;
             enqueue(b);
         }
@@ -361,6 +362,7 @@ struct Voice {
         size_t out = 0;
         while (out < frame.size()) {
             if (empty() && !dequeue()) break;
+            if (empty()) continue;
             resample(out);
             if (empty() && out < frame.size() && queue.empty()) break;
         }

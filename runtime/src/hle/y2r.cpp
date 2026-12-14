@@ -30,6 +30,7 @@ struct Buffer {
     uint32_t addr = 0, size = 0, unit = 0, gap = 0;
 
     template <typename F> void each_run(uint32_t total, F f) const {
+        if (size && total > size) total = size;
         uint32_t at = addr, done = 0;
         uint32_t step = unit ? unit : total;
         while (done < total) {
@@ -78,7 +79,7 @@ struct Y2r : Service {
         }
         bool wide = input_format == YUV422_16 || input_format == YUV420_16;
         bool half_v = input_format == YUV420_8 || input_format == YUV420_16;
-        uint32_t cw = w / 2, ch = half_v ? h / 2 : h, sample = wide ? 2 : 1;
+        uint32_t cw = (w + 1) / 2, ch = half_v ? (h + 1) / 2 : h, sample = wide ? 2 : 1;
         std::vector<uint8_t> yb, ub, vb;
         if (input_format == YUYV422) {
             yb = yuyv.read(w * h * 2);
@@ -91,7 +92,9 @@ struct Y2r : Service {
 
         uint32_t bpp = output_format == RGBA8 ? 4 : output_format == RGB8 ? 3 : 2;
         static constexpr uint32_t FB[4] = {pica::FB_RGBA8, pica::FB_RGB8, pica::FB_RGB5A1, pica::FB_RGB565};
-        std::vector<uint8_t> dst(size_t(w) * h * bpp);
+        // 8x8 tiled output writes whole 8-pixel tiles, so size the buffer to 8-aligned dimensions
+        uint32_t tiled_w = (w + 7) & ~7u, tiled_h = (h + 7) & ~7u;
+        std::vector<uint8_t> dst((block_alignment ? size_t(tiled_w) * tiled_h : size_t(w) * h) * bpp);
         const int16_t *c = coefficients;
         for (uint32_t row = 0; row < h; row++) {
             for (uint32_t x = 0; x < w; x++) {
@@ -109,7 +112,7 @@ struct Y2r : Service {
                 int b = ((cy + c[4] * U) >> 3) + c[7] + 0x18;
                 pica::Rgba px = {uint8_t(std::clamp(r >> 5, 0, 255)), uint8_t(std::clamp(g >> 5, 0, 255)),
                                  uint8_t(std::clamp(b >> 5, 0, 255)), uint8_t(alpha)};
-                uint32_t index = block_alignment ? pica::tiled_index(x, row, w) : row * w + x;
+                uint32_t index = block_alignment ? pica::tiled_index(x, row, tiled_w) : row * w + x;
                 pica::fb_encode(FB[output_format & 3], px, &dst[size_t(index) * bpp]);
             }
         }

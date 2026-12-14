@@ -219,14 +219,15 @@ struct Uds : Service {
     // the mapped buffer the game passed (descriptor & 0xE == 0xC: written by us), after the normals
     bool out_buffer(const Request &req, uint32_t &addr, uint32_t &size) {
         uint32_t translates = req.header() & 0x3F, at = 1 + req.normal_count();
-        for (uint32_t i = 0; i + 1 < translates + 1 && at + 1 < 64; i++, at++) {
+        uint32_t end = std::min<uint32_t>(at + translates, 64);
+        while (at + 1 < end) {
             uint32_t d = req.in[at];
             if ((d & 0xE) == 0xC || (d & 0xE) == 0xA) {
                 size = d >> 4, addr = req.in[at + 1];
                 return true;
             }
-            if ((d & 0xE) == 0x0) at += (d >> 26) + 1; // handles
-            else at++;                                  // other buffer: one address word
+            if ((d & 0xE) == 0x0) at += (d >> 26) + 2; // handles: descriptor + (count + 1) handles
+            else at += 2;                              // other buffer: descriptor + address word
         }
         return false;
     }
