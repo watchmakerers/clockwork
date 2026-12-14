@@ -1,5 +1,5 @@
-// cfg:u: system settings. Answers as a 3DS of the running game's region (in English for USA
-// releases, Japanese and Korean for those, the launcher's language for European ones) with defaults
+// cfg:u: system settings. Answers as a 3DS of the running game's region (Japanese and Korean for those
+// releases, the launcher's language for USA and European ones) with defaults
 // for the config blocks games read; unknown blocks read as zeros (and are logged).
 #include "service.h"
 
@@ -20,6 +20,7 @@ namespace {
 
 constexpr uint8_t REGION_JPN = 0, REGION_USA = 1, REGION_EUR = 2, REGION_KOR = 5;
 constexpr uint8_t LANGUAGE_JAPANESE = 0, LANGUAGE_ENGLISH = 1, LANGUAGE_KOREAN = 7;
+constexpr uint8_t LANGUAGE_FRENCH = 2, LANGUAGE_SPANISH = 5;
 constexpr uint8_t COUNTRY_JAPAN = 1, COUNTRY_USA = 49, COUNTRY_KOREA = 136;
 
 // a European console's country for its language: one where that language is spoken
@@ -130,7 +131,11 @@ const ConsoleIdentity &console_identity() {
             uint8_t language = l >= 1 && l <= 5 ? uint8_t(l) : LANGUAGE_ENGLISH;
             return ConsoleIdentity{REGION_EUR, european_country(language), language};
         }
-        default: return ConsoleIdentity{REGION_USA, COUNTRY_USA, LANGUAGE_ENGLISH};
+        default: { // a USA console's languages: English, French and Spanish (its Portuguese is unused here)
+            int l = frontend::settings().language;
+            uint8_t language = l == LANGUAGE_FRENCH || l == LANGUAGE_SPANISH ? uint8_t(l) : LANGUAGE_ENGLISH;
+            return ConsoleIdentity{REGION_USA, COUNTRY_USA, language};
+        }
         }
     }();
     return id;

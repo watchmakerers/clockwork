@@ -26,7 +26,8 @@ dump to the one that runs it.
 | Yo-kai Watch Busters 2 | Sword, Magnum | | | `busters2` | |
 
 Each region's release is its own code, so it has its own executable. The console reports the
-dump's region to the game; European releases are shown in the language picked on the Library tab.
+dump's region to the game; USA and European releases are shown in the language picked on the Library tab
+(English, French or Spanish for USA ones).
 The USA releases (and Busters 2) are the tested ones; the other regions are recognized and built
 the same way but are new.
 

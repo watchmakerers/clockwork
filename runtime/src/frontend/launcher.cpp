@@ -1543,13 +1543,22 @@ bool run_launcher(SDL_Window *window, SDL_Renderer *renderer, const std::string 
                                        "emulator's save folder for this game.");
                     ImGui::PopStyleColor();
                 }
-                if (dump_route.dump && dump_route.dump->region == Region::EUR) {
+                if (dump_route.dump &&
+                    (dump_route.dump->region == Region::EUR || dump_route.dump->region == Region::USA)) {
                     section("Language");
-                    static const char *LANGUAGES[] = {"English", "French", "German", "Italian", "Spanish"};
-                    int lang = std::clamp(s.language, 1, 5) - 1;
+                    // the settings' codes are the 3DS's: each region's console has its own choice of them
+                    static const char *NAMES[] = {"English", "French", "German", "Italian", "Spanish"};
+                    const bool usa = dump_route.dump->region == Region::USA;
+                    const std::vector<int> codes = usa ? std::vector<int>{1, 2, 5} : std::vector<int>{1, 2, 3, 4, 5};
+                    const int chosen = std::find(codes.begin(), codes.end(), s.language) != codes.end() ? s.language : 1;
                     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12);
-                    if (ImGui::Combo("Game language", &lang, LANGUAGES, 5)) s.language = lang + 1;
-                    ImGui::TextDisabled("European releases: the language the console is set to.");
+                    if (ImGui::BeginCombo("Game language", NAMES[chosen - 1])) {
+                        for (int code : codes)
+                            if (ImGui::Selectable(NAMES[code - 1], code == chosen)) s.language = code;
+                        ImGui::EndCombo();
+                    }
+                    ImGui::TextDisabled(usa ? "Some games need their update installed for French and Spanish."
+                                            : "European releases: the language the console is set to.");
                 }
                 section("Startup");
                 ImGui::Checkbox("Show this launcher when the game starts", &s.show_launcher);
