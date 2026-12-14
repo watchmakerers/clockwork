@@ -6,6 +6,7 @@
 #include "log.h"
 #include "platform.h"
 #include "recomp_module.h"
+#include "settings.h"
 
 #include <SDL3/SDL.h>
 
@@ -81,14 +82,36 @@ fs::path find_cargo() {
     std::string exe = std::string("cargo") + EXE;
     if (const char *c = std::getenv("CARGO"); c && fs::is_regular_file(c, ec)) return c;
     const char *home = std::getenv("CARGO_HOME");
-    std::string fallback = home ? std::string(home) : std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/.cargo";
+    const char *user = std::getenv("HOME");
+#if defined(_WIN32)
+    if (!user || !*user) user = std::getenv("USERPROFILE");
+#endif
+    std::string fallback = home ? std::string(home) : std::string(user ? user : "") + "/.cargo";
     if (fs::path p = fs::path(fallback) / "bin" / exe; fs::is_regular_file(p, ec)) return p;
     return on_path(exe);
 }
 
 std::string quote(const std::string &s) {
 #if defined(_WIN32)
-    return "\"" + s + "\"";
+    // Windows command-line parsing treats `\"` as an escaped quote, so double trailing backslashes
+    std::string out = "\"";
+    size_t slashes = 0;
+    for (char c : s) {
+        if (c == '\\') {
+            slashes++;
+        } else if (c == '"') {
+            out.append(slashes * 2 + 1, '\\');
+            out.push_back('"');
+            slashes = 0;
+        } else {
+            out.append(slashes, '\\');
+            out.push_back(c);
+            slashes = 0;
+        }
+    }
+    out.append(slashes * 2, '\\');
+    out.push_back('"');
+    return out;
 #else
     std::string q = "'";
     for (char c : s) q += c == '\'' ? std::string("'\\''") : std::string(1, c);
@@ -133,8 +156,14 @@ std::optional<SourceTree> find_source_tree(std::string *why) {
     const char *base = SDL_GetBasePath();
     if (!base) return fail("Can't tell where this program is.");
     SourceTree t;
-    t.build = base;
+    t.build = fs::path(base).lexically_normal();
+    if (t.build.filename().empty() && t.build.has_parent_path()) t.build = t.build.parent_path();
     std::ifstream in(t.build / "CMakeCache.txt");
+    if (!in && t.build.has_parent_path()) { // Visual Studio multi-config: executable lives in build/Release/
+        fs::path parent = t.build.parent_path();
+        in.open(parent / "CMakeCache.txt");
+        if (in) t.build = parent;
+    }
     if (!in) return fail("This copy can't build games: its tools folder is missing.");
     for (std::string line; std::getline(in, line);) {
         if (line.empty() || line[0] == '#' || line[0] == '/') continue;
@@ -170,6 +199,11 @@ std::optional<Kit> find_kit(std::string *why) {
         return std::nullopt;
     if (const char *cc = std::getenv("CC"); cc && *cc) {
         k.cc = cc;
+#if defined(_WIN32)
+        std::string name = fs::path(cc).filename().string();
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (name == "cl" || name == "cl.exe") k.msvc = true;
+#endif
         return k;
     }
 #if defined(_WIN32)
@@ -233,17 +267,34 @@ fs::path module_marker(const std::string &binary) {
     return p.replace_extension(".txt");
 }
 
-// the program ids an executable (or module) was last built from by the launcher; none if it never
-// was, or if a module was built for another module version
-std::optional<std::set<uint64_t>> read_marker(const fs::path &path, bool versioned) {
+// each built entry records the base program_id and the compiled file's size, so switching updates
+// or base revisions triggers a rebuild instead of running stale generated code
+struct BuiltEntry {
+    uint64_t size = 0;
+};
+
+uint64_t file_size_or_zero(const std::string &path) {
+    if (path.empty()) return 0;
+    std::error_code ec;
+    auto sz = fs::file_size(path, ec);
+    return ec ? 0 : uint64_t(sz);
+}
+
+// the program ids (and file sizes) an executable or module was last built from; none if never built
+std::optional<std::map<uint64_t, BuiltEntry>> read_marker(const fs::path &path, bool versioned) {
     std::ifstream in(path);
     if (!in) return std::nullopt;
-    std::set<uint64_t> ids;
+    std::map<uint64_t, BuiltEntry> entries;
     std::string line;
     if (versioned && (!std::getline(in, line) || line != "v" + std::to_string(CLOCKWORK_MODULE_VERSION))) return std::nullopt;
-    while (std::getline(in, line))
-        if (!line.empty()) ids.insert(std::strtoull(line.c_str(), nullptr, 16));
-    return ids;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        char *end = nullptr;
+        uint64_t id = std::strtoull(line.c_str(), &end, 16);
+        uint64_t sz = (end && *end == ' ') ? std::strtoull(end + 1, nullptr, 10) : 0;
+        entries[id] = {sz};
+    }
+    return entries;
 }
 
 void write_marker(const fs::path &path, bool versioned, const std::vector<std::pair<uint64_t, std::string>> &dumps) {
@@ -252,7 +303,7 @@ void write_marker(const fs::path &path, bool versioned, const std::vector<std::p
     for (auto &[id, dump_path] : dumps) {
         char hex[20];
         std::snprintf(hex, sizeof hex, "%016llx", (unsigned long long)id);
-        m << hex << "\n";
+        m << hex << " " << file_size_or_zero(dump_path) << "\n";
     }
 }
 
@@ -337,7 +388,7 @@ void build_executable(Run &r, const SourceTree &t, const std::string &binary,
     for (auto &[id, path] : dumps) {
         fs::path out = t.root / "extracted" / hex_id(id);
         r.step("Unpacking " + version_name(id) + (update_of(peek_program_id(path).value_or(0)) ? " (update)" : ""));
-        if (!r.run(in_root + cargo + " run --release -p ctrx -- " + quote(path) + " " + quote(out.string())))
+        if (!r.run(in_root + cargo + " run --release -p ctrx -- --code-only " + quote(path) + " " + quote(out.string())))
             return r.fail(binary, "Couldn't unpack " + path + ".");
         unpacked.push_back(out);
     }
@@ -349,7 +400,12 @@ void build_executable(Run &r, const SourceTree &t, const std::string &binary,
     if (!r.run(in_root + cmake + " -S " + quote(t.root.string()) + " -B " + quote(t.build.string())))
         return r.fail(binary, "CMake couldn't set up the build.");
     r.step("Compiling (this takes a while)");
-    if (!r.run(in_root + cmake + " --build " + quote(t.build.string()) + " --target " + binary, true))
+#if defined(_WIN32)
+    std::string build_cmd = in_root + cmake + " --build " + quote(t.build.string()) + " --config Release --target " + binary;
+#else
+    std::string build_cmd = in_root + cmake + " --build " + quote(t.build.string()) + " --target " + binary;
+#endif
+    if (!r.run(build_cmd, true))
         return r.fail(binary, "Compiling stopped.");
     write_marker(marker(t, binary), false, dumps);
     r.succeed(binary);
@@ -455,6 +511,14 @@ void build_module(Run &r, const Kit &k, const std::string &binary, const std::ve
 #endif
     if (!r.run(link)) return r.fail(binary, "Linking stopped (see build.log).");
     fs::remove(out, ec);
+    if (ec) { // on Windows, a loaded DLL can be renamed out of the way even when remove fails
+        fs::path old = out;
+        old += ".old";
+        fs::remove(old, ec);
+        ec.clear();
+        fs::rename(out, old, ec);
+    }
+    ec.clear();
     fs::rename(staged, out, ec);
     if (ec) return r.fail(binary, "Couldn't put the game in " + out.string() + ": " + ec.message());
     write_marker(module_marker(binary), true, dumps);
@@ -473,14 +537,25 @@ bool can_build_games(std::string *why) {
 bool needs_build(const KnownDump &dump) {
     const Builder &b = builder();
     std::string binary = code_binary(dump);
+    std::string code_path = update_for(dump.program_id);
+    if (code_path.empty()) {
+        const auto &s = settings();
+        if (auto it = s.dumps.find(dump.program_id); it != s.dumps.end()) code_path = it->second;
+    }
+    uint64_t cur_size = file_size_or_zero(code_path);
+    auto stale = [&](const std::map<uint64_t, BuiltEntry> &entries) {
+        auto it = entries.find(dump.program_id);
+        if (it == entries.end()) return true;
+        return cur_size != 0 && it->second.size != 0 && it->second.size != cur_size;
+    };
     if (b.kit) {
-        auto ids = read_marker(module_marker(binary), true);
-        return !module_available(binary.c_str()) || !ids || !ids->count(dump.program_id);
+        auto entries = read_marker(module_marker(binary), true);
+        return !module_available(binary.c_str()) || !entries || stale(*entries);
     }
     if (!binary_available(binary.c_str())) return true;
     if (!b.tree) return false;
-    auto ids = read_marker(marker(*b.tree, binary), false);
-    return ids && !ids->count(dump.program_id);
+    auto entries = read_marker(marker(*b.tree, binary), false);
+    return entries && stale(*entries);
 }
 
 void start_build(const std::shared_ptr<BuildJob> &job, const std::string &binary,

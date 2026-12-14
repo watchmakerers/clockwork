@@ -38,9 +38,20 @@ bool import_save(uint64_t program_id, const fs::path &from, std::string &message
         message = "Choose the folder that holds the save's files.";
         return false;
     }
-    if (fs::equivalent(from, save, ec)) {
+    if (fs::equivalent(from, save, ec) || fs::equivalent(from, game, ec)) {
         message = "That's this game's save folder already.";
         return false;
+    }
+    // refuse any ancestor of the destination folder (would recursively copy into itself)
+    fs::path abs_from = fs::weakly_canonical(from, ec), abs_game = fs::weakly_canonical(game, ec);
+    if (!ec && !abs_from.empty() && !abs_game.empty()) {
+        for (fs::path cur = abs_game; !cur.empty(); cur = cur.parent_path()) {
+            if (cur == abs_from) {
+                message = "Choose a folder outside this game's data folder.";
+                return false;
+            }
+            if (cur == cur.parent_path()) break;
+        }
     }
     // what's in it: files at the top (a save manager's backup has its files there)
     size_t top_files = 0;

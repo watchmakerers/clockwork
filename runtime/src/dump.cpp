@@ -53,8 +53,8 @@ std::vector<uint8_t> blz_decompress(const std::vector<uint8_t> &in) {
     return out;
 }
 
-// where the game's NCCH starts: a .3ds/.cci's first partition, a .cxi's start, or a .cia's first
-// content; nullopt (and why) if there's none to read
+// where the game's NCCH starts: a .3ds/.cci's first partition, a .cxi's start, or a .cia's content
+// index 0; nullopt (and why) if there's none to read
 std::optional<uint64_t> find_ncch(std::istream &f, std::string *why) {
     uint8_t header[0x200];
     f.clear();
@@ -66,20 +66,55 @@ std::optional<uint64_t> find_ncch(std::istream &f, std::string *why) {
     auto align = [](uint64_t x) { return (x + 63) & ~uint64_t(63); };
     uint64_t certs = align(0x2020), ticket = certs + align(u32(header + 8)), tmd = ticket + align(u32(header + 12));
     uint64_t contents = tmd + align(u32(header + 16));
-    // the TMD's first content record says whether it's still encrypted (eShop/CDN copies are)
     uint8_t sig[4];
     if (!f.seekg(std::streamoff(tmd)) || !f.read(reinterpret_cast<char *>(sig), 4)) return std::nullopt;
     uint32_t sig_type = uint32_t(sig[0]) << 24 | sig[1] << 16 | sig[2] << 8 | sig[3];
-    uint64_t sig_size = sig_type == 0x10003 ? 0x23C : sig_type == 0x10004 ? 0x13C : sig_type == 0x10005 ? 0x7C : 0;
+    // SHA-1 (0x10000..0x10002) and SHA-256 (0x10003..0x10005) TMD signature sizes (incl. 0x3C padding)
+    uint64_t sig_size = (sig_type == 0x10000 || sig_type == 0x10003)   ? 0x23C
+                        : (sig_type == 0x10001 || sig_type == 0x10004) ? 0x13C
+                        : (sig_type == 0x10002 || sig_type == 0x10005) ? 0x7C
+                                                                       : 0;
     if (!sig_size) return std::nullopt;
-    uint8_t record[16];
-    if (!f.seekg(std::streamoff(tmd + 4 + sig_size + 0xC4 + 64 * 0x24)) || !f.read(reinterpret_cast<char *>(record), 16))
+    uint8_t cc_buf[2];
+    if (!f.seekg(std::streamoff(tmd + 4 + sig_size + 0x9E)) || !f.read(reinterpret_cast<char *>(cc_buf), 2))
         return std::nullopt;
-    if (record[7] & 1) { // content type: encrypted
-        if (why) *why = "this .cia is encrypted; decrypt it with GodMode9 (Decrypt file) first";
-        return std::nullopt;
+    uint16_t content_count = uint16_t(cc_buf[0] << 8 | cc_buf[1]);
+    if (!content_count) return std::nullopt;
+    uint64_t records_at = tmd + 4 + sig_size + 0xC4 + 64 * 0x24;
+    uint64_t offset = contents;
+    for (uint16_t i = 0; i < content_count; i++) {
+        uint8_t record[0x30];
+        if (!f.seekg(std::streamoff(records_at + uint64_t(i) * 0x30)) ||
+            !f.read(reinterpret_cast<char *>(record), sizeof record))
+            return std::nullopt;
+        uint16_t index = uint16_t(record[4] << 8 | record[5]);
+        uint64_t size = 0;
+        for (int b = 0; b < 8; b++) size = (size << 8) | record[8 + b];
+        if (index == 0) {
+            if (record[7] & 1) { // TMD says encrypted; verify payload isn't already plaintext NCCH
+                uint8_t magic[4];
+                if (f.seekg(std::streamoff(offset + 0x100)) && f.read(reinterpret_cast<char *>(magic), 4) &&
+                    std::memcmp(magic, "NCCH", 4) == 0)
+                    return offset;
+                if (why) *why = "this .cia is encrypted; decrypt it with GodMode9 (Decrypt file) first";
+                return std::nullopt;
+            }
+            return offset;
+        }
+        offset += size;
     }
-    return contents;
+    return std::nullopt;
+}
+
+// Legacy decryptors sometimes decrypt an NCCH without setting flags[7] NoCrypto (0x04).
+// Check whether the ExHeader at ncch+0x200 is plaintext (.text at 0x00100000 and matching program_id).
+bool ncch_is_decrypted(std::istream &f, uint64_t ncch, const uint8_t h[0x200]) {
+    if (h[0x18F] & 0x4) return true;
+    if (!(h[0x18D] & 0x2) || u32(h + 0x180) < 0x400) return false;
+    uint8_t exh[0x400];
+    f.clear();
+    if (!f.seekg(std::streamoff(ncch + 0x200)) || !f.read(reinterpret_cast<char *>(exh), sizeof exh)) return false;
+    return u32(exh + 0x10) == 0x00100000 && std::memcmp(exh + 0x200, h + 0x118, 8) == 0;
 }
 
 // An NCCH's program id, exheader, decompressed .code and RomFS (IVFC level 3) location
@@ -104,9 +139,10 @@ Ncch read_ncch(std::ifstream &file, const std::filesystem::path &path) {
     uint8_t h[0x200];
     read_at(ncch, h, sizeof h);
     if (std::memcmp(h + 0x100, "NCCH", 4) != 0) fatal("%s has no NCCH partition", path.string().c_str());
-    if (!(h[0x18F] & 0x4)) fatal("%s is encrypted; decrypt it with GodMode9 first", path.string().c_str());
+    if (!ncch_is_decrypted(file, ncch, h)) fatal("%s is encrypted; decrypt it with GodMode9 first", path.string().c_str());
     if (!(h[0x18D] & 0x2))
         fatal("%s isn't the game's program (an e-manual or other content?); use its .0 content", path.string().c_str());
+    uint64_t unit = h[0x18E] < 32 ? (MEDIA_UNIT << h[0x18E]) : MEDIA_UNIT;
     Ncch n;
     std::memcpy(&n.program_id, h + 0x118, 8);
 
@@ -114,7 +150,7 @@ Ncch read_ncch(std::ifstream &file, const std::filesystem::path &path) {
     read_at(ncch + 0x200, n.exheader.data(), 0x400);
 
     // ExeFS: find .code
-    uint64_t exefs = ncch + uint64_t(u32(h + 0x1A0)) * MEDIA_UNIT;
+    uint64_t exefs = ncch + uint64_t(u32(h + 0x1A0)) * unit;
     uint8_t exefs_header[0x200];
     read_at(exefs, exefs_header, sizeof exefs_header);
     for (int i = 0; i < 10; i++) {
@@ -128,14 +164,17 @@ Ncch read_ncch(std::ifstream &file, const std::filesystem::path &path) {
     if (n.code.empty()) fatal("%s has no .code", path.string().c_str());
 
     // RomFS: skip the IVFC header to level 3, which is what the game reads
-    uint64_t romfs = ncch + uint64_t(u32(h + 0x1B0)) * MEDIA_UNIT;
-    uint64_t romfs_total = uint64_t(u32(h + 0x1B4)) * MEDIA_UNIT;
+    uint64_t romfs = ncch + uint64_t(u32(h + 0x1B0)) * unit;
+    uint64_t romfs_total = uint64_t(u32(h + 0x1B4)) * unit;
     if (!romfs_total) return n;
     uint8_t ivfc[0x60];
     read_at(romfs, ivfc, sizeof ivfc);
     if (std::memcmp(ivfc, "IVFC", 4) != 0) fatal("%s's RomFS doesn't read", path.string().c_str());
-    uint64_t master_hash = u32(ivfc + 0x08), block = uint64_t(1) << u32(ivfc + 0x4C);
+    uint32_t block_log = u32(ivfc + 0x4C);
+    if (block_log >= 32) fatal("%s's RomFS block size is invalid", path.string().c_str());
+    uint64_t master_hash = u32(ivfc + 0x08), block = uint64_t(1) << block_log;
     uint64_t level3 = (0x60 + master_hash + block - 1) / block * block;
+    if (level3 > romfs_total) fatal("%s's RomFS is truncated", path.string().c_str());
     uint64_t level3_size;
     std::memcpy(&level3_size, ivfc + 0x44, 8);
     n.romfs_offset = romfs + level3;
@@ -157,7 +196,7 @@ std::optional<uint64_t> peek_program_id(const std::filesystem::path &path) {
     uint8_t h[0x200];
     f.clear();
     if (!f.seekg(std::streamoff(*ncch)) || !f.read(reinterpret_cast<char *>(h), sizeof h)) return std::nullopt;
-    if (std::memcmp(h + 0x100, "NCCH", 4) != 0 || !(h[0x18F] & 0x4)) return std::nullopt;
+    if (std::memcmp(h + 0x100, "NCCH", 4) != 0 || !ncch_is_decrypted(f, *ncch, h)) return std::nullopt;
     // not executable: a title's other contents (its e-manual, a download play child) share its program id
     if (!(h[0x18D] & 0x2)) return std::nullopt;
     uint64_t id;
@@ -205,6 +244,7 @@ uint64_t Dump::read_update_romfs(uint64_t offset, void *out, uint64_t size) {
 }
 
 void Dump::read_at(uint64_t offset, void *out, uint64_t size) {
+    file_.clear();
     file_.seekg(std::streamoff(offset));
     file_.read(static_cast<char *>(out), std::streamsize(size));
     if (uint64_t(file_.gcount()) != size) fatal("dump is truncated (read at %#llx)", (unsigned long long)offset);
@@ -268,8 +308,13 @@ void Dump::read_replacement(Replacement &r, uint64_t at, uint8_t *dst, uint64_t 
         } else if (p.original_offset != ~0ull) {
             read_at(romfs_offset_ + p.original_offset + from, dst, len);
         } else {
-            auto &f = r.open[p.file];
-            if (!f) f = std::make_unique<std::ifstream>(p.file, std::ios::binary);
+            auto it = r.open.find(p.file);
+            if (it == r.open.end()) {
+                // cap cached handles so large mods (>256-512 files) don't exhaust OS/CRT file limits
+                if (r.open.size() >= 64) r.open.clear();
+                it = r.open.emplace(p.file, std::make_unique<std::ifstream>(p.file, std::ios::binary)).first;
+            }
+            auto &f = it->second;
             f->clear();
             f->seekg(std::streamoff(from));
             if (!f->read(reinterpret_cast<char *>(dst), std::streamsize(len))) std::memset(dst, 0, len);

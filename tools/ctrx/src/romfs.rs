@@ -24,9 +24,16 @@ pub fn list(romfs: &[u8]) -> Result<Vec<RomFile>, String> {
         return Err("RomFS missing IVFC magic".into());
     }
     let master_hash_size = u32_at(romfs, 0x08) as usize;
-    let block_size = 1usize << u32_at(romfs, 0x4C);
+    let block_log = u32_at(romfs, 0x4C);
+    if block_log >= 32 {
+        return Err("RomFS block size out of range".into());
+    }
+    let block_size = 1usize << block_log;
     let l3_off = (0x60 + master_hash_size).next_multiple_of(block_size);
     let base = romfs.get(l3_off..).ok_or("RomFS level 3 offset out of range")?;
+    if base.len() < 0x28 {
+        return Err("RomFS level 3 header truncated".into());
+    }
 
     let slice = |at: usize| -> Result<&[u8], String> {
         let off = u32_at(base, at) as usize;

@@ -25,7 +25,7 @@ pub fn main_partition(data: &[u8]) -> Result<(usize, usize), String> {
     }
 }
 
-/// A CIA's first content: header, certificates, ticket and TMD come first, each
+/// A CIA's content index 0: header, certificates, ticket and TMD come first, each
 /// 64-byte aligned. Its TMD record says whether the content is still encrypted
 fn cia_content(data: &[u8]) -> Result<(usize, usize), String> {
     let align = |x: u64| (x + 63) & !63;
@@ -33,26 +33,43 @@ fn cia_content(data: &[u8]) -> Result<(usize, usize), String> {
     let ticket = certs + align(u32_at(data, 8) as u64);
     let tmd = ticket + align(u32_at(data, 12) as u64);
     let contents = tmd + align(u32_at(data, 16) as u64);
+    let be16 = |at: usize| -> Result<u16, String> {
+        data.get(at..at + 2)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+            .ok_or_else(|| "CIA is truncated".to_string())
+    };
     let be32 = |at: usize| -> Result<u32, String> {
-        data.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])).ok_or("CIA is truncated".to_string())
+        data.get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+            .ok_or_else(|| "CIA is truncated".to_string())
     };
     let sig = match be32(tmd as usize)? {
-        0x10003 => 0x23C,
-        0x10004 => 0x13C,
-        0x10005 => 0x7C,
+        0x10000 | 0x10003 => 0x23C,
+        0x10001 | 0x10004 => 0x13C,
+        0x10002 | 0x10005 => 0x7C,
         t => return Err(format!("CIA: unknown TMD signature type {t:#x}")),
     };
-    let record = tmd as usize + 4 + sig + 0xC4 + 64 * 0x24;
-    let flags = be32(record + 4)?;
-    if flags & 1 != 0 {
-        return Err("this .cia is encrypted; decrypt it with GodMode9 (Decrypt file) first".into());
+    let content_count = be16(tmd as usize + 4 + sig + 0x9E)? as usize;
+    let records_at = tmd as usize + 4 + sig + 0xC4 + 64 * 0x24;
+    let mut offset = contents;
+    for i in 0..content_count {
+        let record = records_at + i * 0x30;
+        let index = be16(record + 4)?;
+        let flags = be16(record + 6)?;
+        let size = (be32(record + 8)? as u64) << 32 | be32(record + 12)? as u64;
+        if index == 0 {
+            let (start, end) = (offset as usize, (offset + size) as usize);
+            if end > data.len() {
+                return Err("CIA content extends past end of file (truncated?)".into());
+            }
+            if flags & 1 != 0 && data.get(start + 0x100..start + 0x104) != Some(b"NCCH") {
+                return Err("this .cia is encrypted; decrypt it with GodMode9 (Decrypt file) first".into());
+            }
+            return Ok((start, end));
+        }
+        offset += size;
     }
-    let size = (be32(record + 8)? as u64) << 32 | be32(record + 12)? as u64;
-    let (start, end) = (contents as usize, (contents + size) as usize);
-    if end > data.len() {
-        return Err("CIA content extends past end of file (truncated?)".into());
-    }
-    Ok((start, end))
+    Err("CIA has no content index 0".into())
 }
 
 pub struct Region {
@@ -74,24 +91,32 @@ impl<'a> Ncch<'a> {
         if data.len() < 0x200 || &data[0x100..0x104] != b"NCCH" {
             return Err("missing NCCH magic".into());
         }
-        // flags[7] bit 2: NoCrypto. Anything else needs keys we don't handle.
+        let program_id = u64_at(data, 0x118);
+        let exheader_size = u32_at(data, 0x180) as usize;
+        let exheader = (exheader_size >= 0x400 && data.len() >= 0x600).then(|| &data[0x200..0x600]);
+        // flags[7] bit 2: NoCrypto. Legacy decryptors sometimes omit it; accept plaintext ExHeader too.
         let flags7 = data[0x18F];
-        if flags7 & 0x4 == 0 {
+        let plaintext_exheader = exheader.is_some_and(|exh| {
+            data[0x18D] & 0x2 != 0 && u32_at(exh, 0x10) == 0x0010_0000 && u64_at(exh, 0x200) == program_id
+        });
+        if flags7 & 0x4 == 0 && !plaintext_exheader {
             return Err("NCCH is encrypted; decrypt it with GodMode9 (\"Decrypt file\") first".into());
         }
 
-        let program_id = u64_at(data, 0x118);
         let product_code = String::from_utf8_lossy(&data[0x150..0x160])
             .trim_end_matches('\0')
             .to_string();
 
-        let exheader_size = u32_at(data, 0x180) as usize;
-        let exheader = (exheader_size >= 0x400).then(|| &data[0x200..0x200 + 0x400]);
-
+        let unit = if data[0x18E] < 32 {
+            (MEDIA_UNIT << data[0x18E]) as usize
+        } else {
+            MEDIA_UNIT as usize
+        };
         let region = |off_at: usize| {
-            let offset = u32_at(data, off_at) as usize * MEDIA_UNIT as usize;
-            let size = u32_at(data, off_at + 4) as usize * MEDIA_UNIT as usize;
-            (size != 0 && offset + size <= data.len()).then_some(Region { offset, size })
+            let offset = (u32_at(data, off_at) as usize).checked_mul(unit)?;
+            let size = (u32_at(data, off_at + 4) as usize).checked_mul(unit)?;
+            let end = offset.checked_add(size)?;
+            (size != 0 && end <= data.len()).then_some(Region { offset, size })
         };
 
         Ok(Ncch {

@@ -82,8 +82,12 @@ bool extract(const fs::path &archive, const fs::path &to, std::string &error) {
     struct archive *a = archive_read_new();
     archive_read_support_filter_all(a);
     archive_read_support_format_all(a);
+    auto err = [](struct archive *x) {
+        const char *s = archive_error_string(x);
+        return s ? s : "unknown error";
+    };
     if (archive_read_open_filename(a, archive.string().c_str(), 1 << 16) != ARCHIVE_OK) {
-        error = std::string("Couldn't open the download: ") + archive_error_string(a);
+        error = std::string("Couldn't open the download: ") + err(a);
         archive_read_free(a);
         return false;
     }
@@ -104,23 +108,27 @@ bool extract(const fs::path &archive, const fs::path &to, std::string &error) {
         archive_entry_set_pathname(e, (to / name).string().c_str());
         archive_entry_set_perm(e, type == AE_IFDIR ? 0755 : 0644);
         if (archive_write_header(w, e) != ARCHIVE_OK) {
-            ok = false, error = std::string("Couldn't unpack ") + name + ": " + archive_error_string(w);
+            ok = false, error = std::string("Couldn't unpack ") + name + ": " + err(w);
             break;
         }
         if (type == AE_IFREG) {
             const void *buf;
             size_t size;
             la_int64_t offset;
+            bool write_err = false;
             while ((r = archive_read_data_block(a, &buf, &size, &offset)) == ARCHIVE_OK)
-                if (archive_write_data_block(w, buf, size, offset) != ARCHIVE_OK) break;
-            if (r != ARCHIVE_EOF) {
-                ok = false, error = std::string("Couldn't unpack ") + name + ": " + archive_error_string(a);
+                if (archive_write_data_block(w, buf, size, offset) != ARCHIVE_OK) {
+                    write_err = true;
+                    break;
+                }
+            if (write_err || r != ARCHIVE_EOF) {
+                ok = false, error = std::string("Couldn't unpack ") + name + ": " + err(write_err ? w : a);
                 break;
             }
         }
         archive_write_finish_entry(w);
     }
-    if (ok && r != ARCHIVE_EOF) ok = false, error = std::string("The download is damaged: ") + archive_error_string(a);
+    if (ok && r != ARCHIVE_EOF) ok = false, error = std::string("The download is damaged: ") + err(a);
     archive_write_free(w);
     archive_read_free(a);
     return ok;
@@ -214,7 +222,10 @@ bool install(const std::string &game, const Mod &mod, const File &file, std::ato
     { // download
         std::ofstream out(download, std::ios::binary);
         CURL *c = handle(file.url);
-        if (!c || !out) return error = "Couldn't start the download.", false;
+        if (!c || !out) {
+            if (c) curl_easy_cleanup(c);
+            return error = "Couldn't start the download.", false;
+        }
         curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +[](char *p, size_t s, size_t n, void *u) {
             return static_cast<std::ofstream *>(u)->write(p, std::streamsize(s * n)) ? s * n : 0;
         });
@@ -274,7 +285,7 @@ bool install(const std::string &game, const Mod &mod, const File &file, std::ato
         // readmes and pictures aren't game files
         std::vector<fs::path> extra;
         for (auto &e : fs::recursive_directory_iterator(dest / "loose", ec)) {
-            if (e.is_regular_file() && is_extra(lower(e.path().extension().string()))) extra.push_back(e.path());
+            if (e.is_regular_file(ec) && is_extra(lower(e.path().extension().string()))) extra.push_back(e.path());
         }
         for (auto &x : extra) fs::remove(x, ec);
         ec.clear();
@@ -301,7 +312,10 @@ bool fetch_archive(const std::string &url, const fs::path &to, std::atomic<float
     {
         std::ofstream out(work / "archive", std::ios::binary);
         CURL *c = handle(url);
-        if (!c || !out) return error = "Couldn't start the download.", false;
+        if (!c || !out) {
+            if (c) curl_easy_cleanup(c);
+            return error = "Couldn't start the download.", false;
+        }
         curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +[](char *p, size_t s, size_t n, void *u) {
             return static_cast<std::ofstream *>(u)->write(p, std::streamsize(s * n)) ? s * n : 0;
         });
