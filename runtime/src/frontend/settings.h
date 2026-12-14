@@ -37,6 +37,7 @@ struct Settings {
     // display
     bool single_screen = false, swap_screens = false, picture_in_picture = true;
     bool smart_layout = true; // one screen: arrange by what the game shows (menus, map, battles)
+    int minimap_corner = 0;   // adaptive layout's minimap: 0 top right, 1 top left, 2 bottom right, 3 bottom left
     bool widescreen = false, fullscreen = false, vsync = true;
     int filter = FILTER_SHARP;
     int resolution = 1; // internal resolution of the top screen's 3D, times native (1-4)

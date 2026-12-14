@@ -38,7 +38,7 @@ CURL *handle(const std::string &url) {
     curl_easy_setopt(c, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
-    curl_easy_setopt(c, CURLOPT_USERAGENT, "Clockwork (Yo-kai Watch recompilation; github.com/clockwork-recompdev/clockwork)");
+    curl_easy_setopt(c, CURLOPT_USERAGENT, "Clockwork (Yo-kai Watch recompilation; github.com/watchmakerers/clockwork)");
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 15L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L); // give up on a stalled transfer
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 60L);

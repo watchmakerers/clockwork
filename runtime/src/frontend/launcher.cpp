@@ -1581,6 +1581,12 @@ bool run_launcher(SDL_Window *window, SDL_Renderer *renderer, const std::string 
                 ImGui::BeginDisabled(!s.single_screen);
                 ImGui::Indent();
                 ImGui::Checkbox("Adapt to what's on screen (map, Yo-kai Pad, battles)", &s.smart_layout);
+                ImGui::BeginDisabled(!s.smart_layout);
+                static const char *CORNERS[] = {"Top right", "Top left", "Bottom right", "Bottom left"};
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12);
+                ImGui::Combo("Minimap corner", &s.minimap_corner, CORNERS, 4);
+                ImGui::TextDisabled("Move the map if it covers the radar or clock.");
+                ImGui::EndDisabled();
                 ImGui::Checkbox("Show the other screen in a corner (picture-in-picture)", &s.picture_in_picture);
                 ImGui::Checkbox("Bottom screen large (swap)", &s.swap_screens);
                 ImGui::Unindent();

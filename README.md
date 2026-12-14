@@ -63,7 +63,7 @@ Psychic Specters is the most played and tested; the others are newer here.
 - **Local wireless over the internet (Rooms)**: battles, trades and co-op between two windows on
   one PC, or with players anywhere through a relay. Pick a relay, a room and your name on the Rooms
   tab. The relay server lives in its own repository,
-  [clockwork-relay](https://github.com/clockwork-recompdev/clockwork-relay), with a one-command install
+  [clockwork-relay](https://github.com/watchmakerers/clockwork-relay), with a one-command install
   for a Linux server.
 - **Online (Youmakai Network)**: Yo-kai Watch 3 and Busters 2 online through Youmakai Network, with
   players on 3DS consoles; the other games stay offline for now. On the Online tab, press Register and turn

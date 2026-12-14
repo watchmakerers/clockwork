@@ -91,7 +91,7 @@ or over the internet through a relay. Someone runs clockwork-relay where the oth
 (UDP port 47830); everyone picks it, a room and a name on the Rooms tab.
 
 tools/ holds ctrx (unpacks a dump) and recomp (recompiles it to C), which the launcher runs;
-sdk/ holds the sources compiled with a game's code. Source: github.com/clockwork-recompdev/clockwork
+sdk/ holds the sources compiled with a game's code. Source: github.com/watchmakerers/clockwork
 EOF
 
 cd "$R/dist"

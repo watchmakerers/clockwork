@@ -122,6 +122,7 @@ void Settings::load() {
         else if (k == "swap_screens") swap_screens = b;
         else if (k == "picture_in_picture") picture_in_picture = b;
         else if (k == "smart_layout") smart_layout = b;
+        else if (k == "minimap_corner") minimap_corner = std::clamp(std::atoi(v.c_str()), 0, 3);
         else if (k == "widescreen") widescreen = b;
         else if (k == "fullscreen") fullscreen = b;
         else if (k == "vsync") vsync = b;
@@ -176,6 +177,7 @@ void Settings::save() const {
       << "swap_screens=" << swap_screens << "\n"
       << "picture_in_picture=" << picture_in_picture << "\n"
       << "smart_layout=" << smart_layout << "\n"
+      << "minimap_corner=" << minimap_corner << "\n"
       << "widescreen=" << widescreen << "\n"
       << "fullscreen=" << fullscreen << "\n"
       << "vsync=" << vsync << "\n"

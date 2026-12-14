@@ -492,7 +492,8 @@ struct Layout {
                 // all of the bottom screen: other screens with 3D on top (e.g. name entry) look
                 // the same to classify(), and cropping them hides controls from the touch screen
                 float mh = H * 0.3f, mw = mh * W[1] / H;
-                rect[1] = {w - mw - 6, 6, mw, mh};
+                const bool left = s.minimap_corner & 1, bottom = s.minimap_corner & 2;
+                rect[1] = {left ? 6 : w - mw - 6, bottom ? h - mh - 6 : 6, mw, mh};
                 alpha[1] = 0.9f;
             } else { // L_CONTROLS(_TOP) (battles): the controls large in the corner
                 float bh = H * 0.5f, bw = bh * W[1] / H;
