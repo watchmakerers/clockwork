@@ -587,8 +587,40 @@ SDL_ScaleMode scale_mode() {
 }
 
 SDL_Window *fatal_window = nullptr;
+std::string fatal_title = "Clockwork stopped";
 void show_fatal(const char *message) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Clockwork: Yo-kai Watch 2 stopped", message, fatal_window);
+    if (!SDL_WasInit(SDL_INIT_VIDEO)) return;
+    if (SDL_IsMainThread()) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, fatal_title.c_str(), message, fatal_window);
+        return;
+    }
+    // SDL_ShowSimpleMessageBox with a parent window (and AppKit on macOS) must run on the main thread.
+    // Use a timed handshake so a worker thread never hangs forever if the main loop stopped pumping.
+    struct Args {
+        std::string title, message;
+        SDL_Semaphore *started;
+        SDL_Semaphore *done;
+    };
+    auto *args = new Args{fatal_title, message, SDL_CreateSemaphore(0), SDL_CreateSemaphore(0)};
+    if (!SDL_RunOnMainThread(
+            [](void *p) {
+                auto *a = static_cast<Args *>(p);
+                SDL_SignalSemaphore(a->started);
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, a->title.c_str(), a->message.c_str(), fatal_window);
+                SDL_SignalSemaphore(a->done);
+            },
+            args, false)) {
+        SDL_DestroySemaphore(args->started);
+        SDL_DestroySemaphore(args->done);
+        delete args;
+        return;
+    }
+    if (SDL_WaitSemaphoreTimeout(args->started, 2000)) {
+        SDL_WaitSemaphore(args->done);
+        SDL_DestroySemaphore(args->started);
+        SDL_DestroySemaphore(args->done);
+        delete args;
+    }
 }
 
 } // namespace
@@ -708,7 +740,7 @@ void run(void (*start)(const char *dump), const char *cli_dump, bool force_launc
     SDL_Rect usable;
     if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable))
         scale = std::clamp(std::min(float(usable.w) / layout.w, float(usable.h) / layout.h) * 0.85f, 1.0f, 6.0f);
-    SDL_Window *window = SDL_CreateWindow("Clockwork - Yo-kai Watch 2", int(layout.w * scale), int(layout.h * scale),
+    SDL_Window *window = SDL_CreateWindow("Clockwork", int(layout.w * scale), int(layout.h * scale),
                                           SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!window) fatal("cannot create window: %s", SDL_GetError());
     // with the GPU renderer, the window's renderer shares its device, so GPU-rendered frames are
@@ -754,7 +786,8 @@ void run(void (*start)(const char *dump), const char *cli_dump, bool force_launc
 
     // the launcher, unless turned off (Shift at startup or --launcher brings it back)
     bool shift = SDL_GetModState() & SDL_KMOD_SHIFT;
-    bool have_dump = !s.game_path.empty() && std::filesystem::is_regular_file(s.game_path);
+    std::error_code dump_ec;
+    bool have_dump = !s.game_path.empty() && std::filesystem::is_regular_file(s.game_path, dump_ec);
     bool no_launcher = play || std::getenv("YW2_NO_LAUNCHER") != nullptr; // --play, unattended test runs
     bool launcher = !no_launcher && (s.show_launcher || force_launcher || shift || !have_dump);
     for (;;) { // until a dump this executable plays is chosen
@@ -769,7 +802,14 @@ void run(void (*start)(const char *dump), const char *cli_dump, bool force_launc
     game_path = s.game_path;
     std::string game_id; // for its layouts
     if (auto id = peek_program_id(game_path))
-        if (const KnownDump *d = find_dump(*id)) game_id = d->game;
+        if (const KnownDump *d = find_dump(*id)) {
+            game_id = d->game;
+            if (const GameInfo *g = find_game(d->game)) {
+                std::string title = std::string("Clockwork - ") + g->title;
+                SDL_SetWindowTitle(window, title.c_str());
+                fatal_title = std::string("Clockwork: ") + g->title + " stopped";
+            }
+        }
     if (s.gpu_renderer != (device != nullptr)) { // changed in the launcher
         SDL_DestroyRenderer(renderer);
         renderer = nullptr;
@@ -805,10 +845,10 @@ void run(void (*start)(const char *dump), const char *cli_dump, bool force_launc
     uint64_t message_until = 0;
     auto show_message = [&](std::string text) { message = std::move(text), message_until = SDL_GetTicks() + 2500; };
     // applies a layout change, keeping the window's width and fitting its height to the new shape
-    auto relayout = [&] {
+    auto relayout = [&](bool persist = true) {
         float old_h = layout.h;
         layout.update();
-        s.save();
+        if (persist) s.save();
         SDL_SetRenderLogicalPresentation(renderer, int(layout.w), int(layout.h), SDL_LOGICAL_PRESENTATION_LETTERBOX);
         if (old_h != layout.h && !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) {
             int ww, wh;
@@ -816,7 +856,8 @@ void run(void (*start)(const char *dump), const char *cli_dump, bool force_launc
             SDL_SetWindowSize(window, ww, int(float(ww) * layout.h / layout.w));
         }
     };
-    relayout();
+    layout.top_width = s.widescreen ? 428.0f : float(TOP_WIDTH);
+    relayout(false);
 
     SDL_Texture *textures[2];
     for (int i = 0; i < 2; i++) {
@@ -847,6 +888,7 @@ void run(void (*start)(const char *dump), const char *cli_dump, bool force_launc
     };
     std::map<SDL_GPUTexture *, Wrapped> wrapped;
     SDL_Texture *shown_gpu[2] = {nullptr, nullptr};
+    SDL_GPUTexture *shown_gpu_raw[2] = {nullptr, nullptr};
     auto gpu_texture = [&](SDL_GPUTexture *t, int w, int h) {
         Wrapped &wr = wrapped[t];
         if (wr.tex && (wr.w != w || wr.h != h)) SDL_DestroyTexture(wr.tex), wr.tex = nullptr;
@@ -937,7 +979,8 @@ void run(void (*start)(const char *dump), const char *cli_dump, bool force_launc
                 if (e.key.scancode == SDL_SCANCODE_F7) {
                     s.widescreen = !s.widescreen;
                     pica::set_widescreen(s.widescreen);
-                    s.save();
+                    layout.top_width = s.widescreen ? 428.0f : float(TOP_WIDTH);
+                    relayout(true);
                 }
                 break;
             case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
@@ -961,7 +1004,7 @@ void run(void (*start)(const char *dump), const char *cli_dump, bool force_launc
                 if (candidate_frames >= needed && c != layout.context) {
                     layout.context = c;
                     LOG("layout: %s scene, %s", CONTEXT_NAMES[c], LAYOUT_IDS[layout_for(game_id, c)]);
-                    relayout();
+                    relayout(false);
                 }
             }
         }
@@ -984,47 +1027,72 @@ void run(void (*start)(const char *dump), const char *cli_dump, bool force_launc
         }
 
         {
+            const float max_top = s.widescreen ? 428.0f : float(TOP_WIDTH);
             std::lock_guard lk(frame_lock);
             for (int i = 0; i < 2; i++) {
                 if (!frame_dirty[i]) continue;
-                if (gpu_frame[i]) { // shown directly; just track its size for the layout
+                if (gpu_frame[i]) { // shown directly; keep canvas stable and cap growth to current widescreen setting
                     float logical = float(frame_width[i]) * SCREEN_HEIGHT / float(frame_height[i]);
-                    if (i == 0 && logical != layout.top_width) layout.top_width = logical, relayout();
+                    if (i == 0 && logical > layout.top_width && logical <= max_top)
+                        layout.top_width = logical, relayout(false);
+                    shown_gpu_raw[i] = gpu_frame[i];
                     shown_gpu[i] = gpu_texture(gpu_frame[i], frame_width[i], frame_height[i]);
                     frame_dirty[i] = false;
                     continue;
                 }
                 shown_gpu[i] = nullptr;
+                shown_gpu_raw[i] = nullptr;
                 if (textures[i]->w != frame_width[i] || textures[i]->h != frame_height[i]) { // new size
                     SDL_DestroyTexture(textures[i]);
                     textures[i] = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
                                                     frame_width[i], frame_height[i]);
                     SDL_SetTextureScaleMode(textures[i], scale_mode());
                 }
-                // the layout is in native-resolution units. Checked on every frame: a GPU frame of
-                // another width may have changed it since this texture was made, and the picture
-                // would then be drawn stretched over that width
                 if (i == 0) {
                     float logical = float(frame_width[0]) * SCREEN_HEIGHT / float(frame_height[0]);
-                    if (logical != layout.top_width) layout.top_width = logical, relayout();
+                    if (logical > layout.top_width && logical <= max_top)
+                        layout.top_width = logical, relayout(false);
                 }
                 SDL_UpdateTexture(textures[i], nullptr, frames[i].data(), frame_width[i] * 4);
                 frame_dirty[i] = false;
             }
         }
+        pica::gpu::reap_retired_lcd(
+            [](SDL_GPUTexture *t, void *ctx) {
+                auto *m = static_cast<std::map<SDL_GPUTexture *, Wrapped> *>(ctx);
+                if (auto it = m->find(t); it != m->end()) {
+                    if (it->second.tex) SDL_DestroyTexture(it->second.tex);
+                    m->erase(it);
+                }
+            },
+            [](SDL_GPUTexture *&p0, SDL_GPUTexture *&p1, void *) {
+                std::lock_guard lk(frame_lock);
+                p0 = gpu_frame[0], p1 = gpu_frame[1];
+            },
+            &wrapped, shown_gpu_raw[0], shown_gpu_raw[1]);
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderClear(renderer);
         for (int i : {layout.first, 1 - layout.first}) {
             if (!layout.shown[i]) continue;
             SDL_Texture *t = shown_gpu[i] ? shown_gpu[i] : textures[i];
-            // the source rect is in native pixels; frames may be rendered larger
+            // the source rect is in native pixels; frames may be rendered larger or narrower
+            // (e.g. a 400px 2D/cutscene frame inside a 428px widescreen canvas -> pillarbox cleanly)
             float k = float(t->h) / SCREEN_HEIGHT;
             SDL_FRect src = {layout.src[i].x * k, layout.src[i].y * k, layout.src[i].w * k, layout.src[i].h * k};
+            SDL_FRect dst = layout.rect[i];
+            if (src.w > float(t->w) && float(t->w) > 0.0f) {
+                float ratio = float(t->w) / src.w;
+                src.x = 0.0f;
+                src.w = float(t->w);
+                float new_w = dst.w * ratio;
+                dst.x += (dst.w - new_w) * 0.5f;
+                dst.w = new_w;
+            }
             SDL_SetTextureAlphaModFloat(t, layout.alpha[i]);
-            SDL_RenderTexture(renderer, t, &src, &layout.rect[i]);
+            SDL_RenderTexture(renderer, t, &src, &dst);
             if (layout.framed && i != layout.first) { // frame the inset
                 SDL_SetRenderDrawColor(renderer, 255, 255, 255, 160);
-                SDL_RenderRect(renderer, &layout.rect[i]);
+                SDL_RenderRect(renderer, &dst);
             }
         }
         if (!message.empty() && SDL_GetTicks() < message_until) { // in logical units, over the bottom edge

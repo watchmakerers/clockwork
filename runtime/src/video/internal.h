@@ -210,9 +210,10 @@ struct ShadowTarget {
     uint32_t width, height; // in shadow pixels
     int scale, margin;      // resolution factor; extra (unscaled) rows on each side
 };
-// redirects a top-screen render target to its enhanced shadow; false if this target isn't one
+// redirects a top-screen render target to its enhanced shadow; false if this target isn't one.
+// `before_realloc`, if given, is invoked before reallocating the shadow buffers (to flush queued draws)
 bool wide_target(uint32_t color_addr, uint32_t depth_addr, uint32_t width, uint32_t height, uint32_t color_format,
-                 uint32_t depth_format, ShadowTarget *out);
+                 uint32_t depth_format, ShadowTarget *out, void (*before_realloc)() = nullptr);
 // call before a draw samples a texture at `addr`, so render-to-texture sees current pixels
 void wide_before_texture(uint32_t addr);
 // display-transfer hook: makes the wide frame and syncs the game's buffer (if `in` is shadowed)

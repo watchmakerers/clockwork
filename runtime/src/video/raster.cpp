@@ -651,9 +651,9 @@ void begin_draw() {
         wide_before_texture(tex);
     }
     cur.color_addr = color_addr, cur.depth_addr = depth_addr;
-    ShadowTarget shadow;
+    ShadowTarget shadow{};
     cur.wide = cur.color && wide_target(color_addr, cur.depth ? depth_addr : 0, cur.width, cur.height, cur.color_format,
-                                      cur.depth_format, &shadow);
+                                      cur.depth_format, &shadow, flush_draws);
     if (cur.wide) {
         cur.wide_k = float(cur.height + 2 * uint32_t(shadow.margin)) / float(cur.height);
         cur.color = shadow.color, cur.depth = shadow.depth;

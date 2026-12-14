@@ -80,18 +80,20 @@ struct Gsp : Service {
     // block per screen); GSP applies them at VBlank
     void apply_swaps() {
         if (!shared->mapped || !threads) return;
-        for (uint32_t screen = 0; screen < 2; screen++) {
-            uint8_t *u = shm(0x200 + screen * 0x40);
-            if (!u[1]) continue;
-            uint32_t info[7];
-            std::memcpy(info, u + 4 + (u[0] & 1) * 0x1C, sizeof info);
-            set_buffer(screen, info);
-            u[1] = 0;
-        }
+        for (uint32_t t = 0; t < threads; t++)
+            for (uint32_t screen = 0; screen < 2; screen++) {
+                uint8_t *u = shm(0x200 + t * 0x80 + screen * 0x40);
+                if (!u[1]) continue;
+                uint32_t info[7];
+                std::memcpy(info, u + 4 + (u[0] & 1) * 0x1C, sizeof info);
+                set_buffer(screen, info);
+                u[1] = 0;
+            }
     }
 
     uint32_t frames_rendered = 0; // display transfers to the top screen, for YW2_FPS
     std::mutex gx_lock;
+    bool draining[4] = {};
 
     void present() {
         static const bool fps = std::getenv("YW2_FPS") != nullptr;
@@ -114,17 +116,9 @@ struct Gsp : Service {
         static const int widths[2] = {frontend::TOP_WIDTH, frontend::BOTTOM_WIDTH};
         for (int screen = 0; screen < 2; screen++) {
             if (!lcd[screen].addr) continue;
-            int gw, gh;
-            SDL_GPUTexture *frame = screen == 0 ? pica::gpu::top_frame(&gw, &gh) : nullptr;
-            if (!frame) frame = pica::gpu::lcd_frame(lcd[screen].addr, &gw, &gh);
-            if (frame) {
-                frontend::present_gpu(screen, frame, gw, gh);
-                continue;
-            }
-            uint32_t columns, height, stride, format;
-            if (const uint8_t *wide = pica::wide_lcd(lcd[screen].addr, &columns, &height, &stride, &format)) {
-                pixels.resize(size_t(columns) * height * 4);
-                pica::read_lcd_host(wide, stride, format, int(columns), int(height), pixels.data());
+            if (pica::gpu::present_lcd(screen, lcd[screen].addr, frontend::present_gpu)) continue;
+            uint32_t columns, height;
+            if (pica::read_wide_lcd(lcd[screen].addr, &columns, &height, pixels)) {
                 frontend::present(screen, pixels.data(), int(columns), int(height));
                 continue;
             }
@@ -151,7 +145,7 @@ struct Gsp : Service {
     void memory_fill(uint32_t start, uint32_t value, uint32_t end, uint32_t control) {
         if (!start || end <= start) return;
         uint32_t width = (control >> 8) & 3; // 0: 16-bit, 1/3: 24-bit, 2: 32-bit
-        uint8_t *p = mem::ptr(vaddr(start)), *e = mem::ptr(vaddr(end));
+        uint8_t *p = mem::ptr(vaddr(start)), *e = p + (end - start);
         if (width == 2) {
             for (; p + 4 <= e; p += 4) std::memcpy(p, &value, 4);
         } else if (width == 0) {
@@ -181,9 +175,12 @@ struct Gsp : Service {
         // thread rendering below runs without it and needs it back when done.
         std::unique_lock gx(gx_lock, std::defer_lock);
         if (!gx.try_lock()) {
+            kernel::Thread *self = kernel::current_thread();
+            kernel::release_cpu();
             lk.unlock();
             gx.lock();
             lk.lock();
+            kernel::reacquire_cpu(lk, self);
         }
         switch (c[0] & 0xFF) {
         case 0x00: // RequestDma(src, dst, size)
@@ -238,15 +235,18 @@ struct Gsp : Service {
     }
 
     void process_queue(uint32_t thread, std::unique_lock<std::mutex> &lk) {
+        if (thread >= 4 || draining[thread]) return;
+        draining[thread] = true;
         uint8_t *q = shm(0x800 + thread * 0x200);
-        uint8_t index = q[0], count = q[1];
-        for (uint8_t i = 0; i < count; i++) {
+        while (q[1] > 0) {
+            uint8_t index = q[0];
             uint32_t c[8];
-            std::memcpy(c, q + 0x20 + ((index + i) % 15) * 0x20, sizeof c);
+            std::memcpy(c, q + 0x20 + (index % 15) * 0x20, sizeof c);
+            q[0] = uint8_t((index + 1) % 15);
+            q[1] = uint8_t(q[1] - 1);
             run_command(c, lk);
         }
-        q[0] = uint8_t((index + count) % 15);
-        q[1] = 0;
+        draining[thread] = false;
     }
 
     void handle(Request &req) override {

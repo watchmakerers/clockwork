@@ -141,7 +141,9 @@ void worker() {
 fs::path tool_folder() { return platform::data_dir() / "tools" / "realesrgan"; }
 
 fs::path tool() {
+    static std::mutex tool_lock;
     static fs::path found;
+    std::lock_guard lk(tool_lock);
     std::error_code ec;
     if (!found.empty() && fs::exists(found, ec)) return found;
     found.clear();
