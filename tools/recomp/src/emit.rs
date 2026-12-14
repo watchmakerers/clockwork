@@ -570,7 +570,12 @@ impl<'a> Emitter<'a> {
             Op::Ldrex { size, rt, rn } => {
                 let a = rd(*rn);
                 match size {
-                    MemSize::Dual => writeln!(o, "ctx->r[{rt}] = rd32({a}); ctx->r[{}] = rd32({a} + 4);", rt + 1).unwrap(),
+                    MemSize::Dual => writeln!(
+                        o,
+                        "uint32_t a = {a}; ctx->r[{rt}] = rd32(a); ctx->r[{}] = rd32(a + 4);",
+                        rt + 1
+                    )
+                    .unwrap(),
                     _ => writeln!(o, "ctx->r[{rt}] = {}({a});", load_fn(*size)).unwrap(),
                 }
             }
@@ -839,14 +844,23 @@ impl<'a> Emitter<'a> {
                     }
                 }
             }
-            Op::VMulti { load, first, count, rn, mode, writeback } => {
+            Op::VMulti {
+                load,
+                first,
+                count,
+                rn,
+                mode,
+                writeback,
+                extra_word,
+            } => {
                 let (start, words) = match first {
                     FReg::S(n) => (*n as u32, *count as u32),
                     FReg::D(n) => (2 * *n as u32, 2 * *count as u32),
                 };
+                let total_words = words + u32::from(*extra_word);
                 let base = rd(*rn);
                 let a = match mode {
-                    BlockMode::Db => format!("{base} - {}u", words * 4),
+                    BlockMode::Db => format!("{base} - {}u", total_words * 4),
                     _ => base.clone(),
                 };
                 writeln!(o, "uint32_t a = {a};").unwrap();
@@ -859,7 +873,7 @@ impl<'a> Emitter<'a> {
                 }
                 if *writeback {
                     let op = if *mode == BlockMode::Db { "-" } else { "+" };
-                    writeln!(o, "ctx->r[{rn}] = {base} {op} {}u;", words * 4).unwrap();
+                    writeln!(o, "ctx->r[{rn}] = {base} {op} {}u;", total_words * 4).unwrap();
                 }
             }
         }

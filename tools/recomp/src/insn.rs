@@ -564,7 +564,8 @@ pub enum Op {
         d: FReg,
         addr: MemAddr,
     },
-    /// VLDM/VSTM (incl. VPUSH/VPOP): `count` registers starting at `first`.
+    /// VLDM/VSTM (incl. VPUSH/VPOP, FLDMX/FSTMX): `count` registers starting at `first`.
+    /// `extra_word`: FLDMX/FSTMX (odd imm8 with doubles) reserves 1 extra format word in address/writeback.
     VMulti {
         load: bool,
         first: FReg,
@@ -572,6 +573,7 @@ pub enum Op {
         rn: Reg,
         mode: BlockMode,
         writeback: bool,
+        extra_word: bool,
     },
 }
 

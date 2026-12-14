@@ -627,9 +627,10 @@ impl Display for Insn {
                 rn,
                 mode,
                 writeback,
+                extra_word,
             } => {
                 let list = freglist(*first, *count);
-                if *rn == SP && *writeback {
+                if *rn == SP && *writeback && !*extra_word {
                     if !*load && *mode == BlockMode::Db {
                         return write!(f, "vpush{c} {list}");
                     }
@@ -638,10 +639,17 @@ impl Display for Insn {
                     }
                 }
                 let m = if *mode == BlockMode::Db { "db" } else { "ia" };
+                let x = if *extra_word { "x" } else { "" };
+                let mnem = if *extra_word {
+                    if *load { "fldm" } else { "fstm" }
+                } else if *load {
+                    "vldm"
+                } else {
+                    "vstm"
+                };
                 write!(
                     o,
-                    "{}{m}{c} {}{}, {list}",
-                    if *load { "vldm" } else { "vstm" },
+                    "{mnem}{m}{x}{c} {}{}, {list}",
                     reg_name(*rn),
                     if *writeback { "!" } else { "" }
                 )

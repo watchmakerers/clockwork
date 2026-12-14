@@ -609,11 +609,34 @@ impl<'a> Discoverer<'a> {
 
     /// What `reg` holds just before `at`, found by walking back through straight-line code.
     fn resolve(&self, f: &Function, at: u32, reg: Reg, depth: u32) -> Option<Value> {
+        let mut merges = HashSet::new();
+        for insn in f.insns.values() {
+            if let Flow::Jump { target, .. } = flow(insn) {
+                merges.insert(target);
+            }
+        }
+        for (_, ts) in &f.jump_tables {
+            merges.extend(ts.iter().copied());
+        }
+        self.resolve_with_merges(f, &merges, at, reg, depth)
+    }
+
+    fn resolve_with_merges(
+        &self,
+        f: &Function,
+        merges: &HashSet<u32>,
+        at: u32,
+        reg: Reg,
+        depth: u32,
+    ) -> Option<Value> {
         if depth > 8 {
             return None;
         }
         let mut expect = at;
         for (&addr, insn) in f.insns.range(..at).rev().take(24) {
+            if merges.contains(&expect) {
+                return None; // CFG merge point: another path may have set a different value
+            }
             if addr + insn.size as u32 != expect {
                 return None; // gap: not straight-line code
             }
@@ -639,7 +662,7 @@ impl<'a> Discoverer<'a> {
                 if r == PC {
                     Some(insn.pc_value())
                 } else {
-                    match self.resolve(f, addr, r, depth + 1)? {
+                    match self.resolve_with_merges(f, merges, addr, r, depth + 1)? {
                         Value::Const(v) => Some(v),
                         Value::Popped => None,
                     }
@@ -658,7 +681,7 @@ impl<'a> Discoverer<'a> {
                 // a copy passes the value through, including "the return address"
                 Op::DataProc { op: DpOp::Mov, op2, .. } => match plain(op2)? {
                     PC => Some(Value::Const(insn.pc_value())),
-                    rm => self.resolve(f, addr, rm, depth + 1),
+                    rm => self.resolve_with_merges(f, merges, addr, rm, depth + 1),
                 },
                 Op::DataProc {
                     op: op @ (DpOp::Add | DpOp::Sub),
@@ -848,6 +871,9 @@ impl<'a> Discoverer<'a> {
         let mut addr = start;
         let (mut total, mut unconditional) = (0, 0);
         let ok = |total: u32, unconditional: u32| thumb || in_table || unconditional * 2 >= total;
+        let after_known = !thumb
+            && (self.decoded_mode.get(&start.wrapping_sub(4)) == Some(&false)
+                || self.analysis.data_words.contains(&start.wrapping_sub(4)));
         for _ in 0..48 {
             if let Some(&mode) = self.decoded_mode.get(&addr) {
                 return mode == thumb && ok(total, unconditional);
@@ -865,6 +891,13 @@ impl<'a> Discoverer<'a> {
                 Flow::Jump { also_next: true, .. } | Flow::Return { also_next: true } => {}
                 Flow::IndirectJump { also_next: true } => {}
                 Flow::Stop => return false,
+                // Short predicated leaf functions right after known ARM code/data (e.g. YK1 EUR
+                // 0x00485198: cmp r1, r2; movhi; movls; movhi; bx lr — 2 of 5 AL) can have fewer
+                // than 50% AL instructions; reaching a clean unconditional return within 8 insns is
+                // strong enough evidence.
+                Flow::Return { also_next: false } if after_known && total <= 8 && unconditional * 3 >= total => {
+                    return true;
+                }
                 _ => return ok(total, unconditional),
             }
             addr += insn.size as u32;
