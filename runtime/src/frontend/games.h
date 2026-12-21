@@ -54,7 +54,13 @@ inline constexpr KnownDump KNOWN_DUMPS[] = {
     {0x00040000001B2900, "yw2", "Psychic Specters", "yw2_eur", Region::EUR},
     {0x00040000001CEC00, "blasters", "Red Cat Corps", "blasters_eur", Region::EUR},
     {0x00040000001CF000, "blasters", "White Dog Squad", "blasters_eur", Region::EUR},
-    {0x00040000001D6800, "yw3", "", "yw3_eur", Region::EUR},
+    // Europe released Yo-kai Watch 3 as five single-language cartridges whose .code differs in
+    // embedded language/SKU data inside .text, so each language builds its own binary
+    {0x00040000001D6800, "yw3", "English", "yw3_eur", Region::EUR},
+    {0x00040000001D6900, "yw3", "French", "yw3_eur_fr", Region::EUR},
+    {0x00040000001D6A00, "yw3", "German", "yw3_eur_de", Region::EUR},
+    {0x00040000001D6B00, "yw3", "Italian", "yw3_eur_it", Region::EUR},
+    {0x00040000001D6C00, "yw3", "Spanish", "yw3_eur_es", Region::EUR},
     // Japan (Ganso, Honke and Shin'uchi are Bony Spirits, Fleshy Souls and Psychic Specters; Busters
     // is Blasters)
     {0x00040000000CF400, "yw1", "", "yw1_jpn", Region::JPN},

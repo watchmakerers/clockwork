@@ -21,13 +21,14 @@ dump to the one that runs it.
 | Yo-kai Watch 2 | Psychic Specters (Shin'uchi) | `yw2` | `yw2_eur` | `yw2_jpn` | `yw2_kor` |
 | | Bony Spirits, Fleshy Souls (Ganso, Honke) | `yw2bf` | `yw2bf_eur` | `yw2bf_jpn` | `yw2bf_kor` |
 | Yo-kai Watch Blasters (Busters) | Red Cat Corps, White Dog Squad | `blasters` | `blasters_eur` | `blasters_jpn` | `blasters_kor` |
-| Yo-kai Watch 3 | Sushi, Tempura in Japan | `yw3` | `yw3_eur` | `yw3_jpn` | |
+| Yo-kai Watch 3 | Sushi, Tempura in Japan | `yw3` | `yw3_eur`, `yw3_eur_fr`, `yw3_eur_de`, `yw3_eur_it`, `yw3_eur_es` | `yw3_jpn` | |
 | | Sukiyaki | | | `yw3sk_jpn` | |
 | Yo-kai Watch Busters 2 | Sword, Magnum | | | `busters2` | |
 
 Each region's release is its own code, so it has its own executable. The console reports the
 dump's region to the game; USA and European releases are shown in the language picked on the Library tab
-(English, French or Spanish for USA ones).
+(English, French or Spanish for USA ones). In Europe, Yo-kai Watch 3 shipped as separate
+single-language releases (English, French, German, Italian and Spanish), each with its own executable.
 The USA releases (and Busters 2) are the tested ones; the other regions are recognized and built
 the same way but are new.
 
